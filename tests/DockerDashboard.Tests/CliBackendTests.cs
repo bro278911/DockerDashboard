@@ -369,6 +369,26 @@ public class CliBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task 設定還原前CLI被拒絕()
+    {
+        await _settings.SaveAsync(new AppSettings { AutoCheckUpdate = false });
+        _vm._dockerProjectsLoaded = false;
+        _cli.PsGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var init = _vm.InitializeAsync();
+        await _cli.PsEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var early = await Run("status");
+        Assert.Equal(CliExitCode.Rejected, early.ExitCode);
+        Assert.Contains("專案清單尚未載入完成", early.Message);
+
+        _cli.PsGate.SetResult();
+        await init.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(CliExitCode.Ok, (await Run("status")).ExitCode);
+    }
+
+    [Fact]
     public async Task 回應訊息不含憑證()
     {
         _cli.UpExitCode = 1;
@@ -442,8 +462,15 @@ public class CliBackendTests : IDisposable
         public bool DockerAvailable { get; set; } = true;
 
         public Task<bool> IsDockerAvailableAsync(CancellationToken ct = default) => Task.FromResult(DockerAvailable);
-        public Task<List<ContainerInfo>?> GetRunningContainersAsync(CancellationToken ct = default) =>
-            Task.FromResult<List<ContainerInfo>?>([]);
+        public TaskCompletionSource? PsGate { get; set; }
+        public TaskCompletionSource PsEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<List<ContainerInfo>?> GetRunningContainersAsync(CancellationToken ct = default)
+        {
+            PsEntered.TrySetResult();
+            if (PsGate != null) await PsGate.Task.WaitAsync(ct);
+            return [];
+        }
 
         public async Task<(int ExitCode, string Output)> ComposeUpServicesAsync(
             string workingDirectory, IReadOnlyList<string> serviceNames, Action<string> onOutput,

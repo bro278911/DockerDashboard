@@ -218,14 +218,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ⚠ {project.Name} 未偵測到服務（docker compose config 可能失敗）");
         }
 
-        _dockerProjectsLoaded = true; // 此後 SaveSettingsAsync 才可覆寫 Docker 專案清單
-
         _monitor.Start(TimeSpan.FromSeconds(settings.PollIntervalSeconds));
         var statusConfirmed = await _monitor.ForceRefreshAsync();
 
         ApplySettings(settings);
         _ = RefreshAvailableEnvironmentsAsync();
         RestoreFastDevStateFromSettings(settings, statusConfirmed);
+        _dockerProjectsLoaded = true; // 環境與 Fast Dev 旗標都還原完才放行 CLI（目前唯一讀取者）
 
         StatusMessage = IsDockerAvailable ? "就緒" : "⚠ Docker 未連線（顯示快取清單，連線恢復後自動更新）";
 
