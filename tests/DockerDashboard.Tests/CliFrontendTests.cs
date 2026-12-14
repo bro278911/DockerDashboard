@@ -142,6 +142,19 @@ public class CliFrontendTests : IDisposable
     }
 
     [Fact]
+    public async Task pull被拒絕的訊息與原確認框文字逐字相同()
+    {
+        var a = AddProject("Strato-A", git: true);
+        a.IsDevRunning = true;
+
+        var pull = await _env.Run("frontend pull Strato-A");
+        var branch = await _env.Run("frontend branch Strato-A feat/x");
+
+        Assert.Equal("專案 Strato-A 的 dev server 執行中，Pull 可能造成不一致。", pull.Message);
+        Assert.Equal("專案 Strato-A 的 dev server 執行中，切換分支可能造成不一致。", branch.Message);
+    }
+
+    [Fact]
     public async Task 切分支同時命中兩種衝突時兩個都列出且建議指令帶齊兩個旗標()
     {
         var a = AddProject("Strato-A", git: true);

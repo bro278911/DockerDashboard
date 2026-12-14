@@ -408,7 +408,7 @@ public partial class MainViewModel
             return;
         }
 
-        if (project.IsDevRunning && !ConfirmFrontendRunning(project, "Pull")) return;
+        if (project.IsDevRunning && !ConfirmFrontendRunning(project, "Pull ")) return;
 
         project.IsGitBusy = true;
         try
