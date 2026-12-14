@@ -71,13 +71,20 @@ public partial class MainViewModel
                 await AllDownAsync();
                 break;
             case CliCommandKind.Up or CliCommandKind.Down:
-                if (FindProjectByName(ctx, command.Target) is not { } project) break;
-                if (command.Kind == CliCommandKind.Up) await ProjectUpAsync(project);
-                else await ProjectDownAsync(project);
+                var target = CliTargetResolver.Project(Projects, command.Target!);
+                if (target.Error != null) ctx.Usage(target.Error);
+                else if (command.Kind == CliCommandKind.Up) await ProjectUpAsync(target.Value!);
+                else await ProjectDownAsync(target.Value!);
                 break;
             case CliCommandKind.ServiceStart or CliCommandKind.ServiceStop or CliCommandKind.ServiceRestart
                 or CliCommandKind.ServiceRebuild or CliCommandKind.ServiceApply:
-                if (FindServiceByName(ctx, command.Target) is not { } service) break;
+                var serviceTarget = CliTargetResolver.Service(Projects, command.Target!);
+                if (serviceTarget.Error != null)
+                {
+                    ctx.Usage(serviceTarget.Error);
+                    break;
+                }
+                var service = serviceTarget.Value.Service;
                 await (command.Kind switch
                 {
                     CliCommandKind.ServiceStart => StartServiceAsync(service),
@@ -88,7 +95,13 @@ public partial class MainViewModel
                 });
                 break;
             case CliCommandKind.Pull or CliCommandKind.Branch or CliCommandKind.Env:
-                if (FindProjectByName(ctx, command.Target) is not { } gitProject) break;
+                var gitTarget = CliTargetResolver.Project(Projects, command.Target!);
+                if (gitTarget.Error != null)
+                {
+                    ctx.Usage(gitTarget.Error);
+                    break;
+                }
+                var gitProject = gitTarget.Value!;
                 if (command.Kind == CliCommandKind.Env)
                     await CliSelectEnvironmentAsync(gitProject, command.Value!);
                 else if (!gitProject.IsGitRepo)
@@ -101,6 +114,9 @@ public partial class MainViewModel
             case CliCommandKind.FrontendStart or CliCommandKind.FrontendStop
                 or CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch:
                 await DispatchFrontendCliAsync(ctx, command);
+                break;
+            case CliCommandKind.Status:
+                ReportStatusForCli(ctx);
                 break;
             case CliCommandKind.Cancel:
                 if (IsOperating)
@@ -120,7 +136,13 @@ public partial class MainViewModel
     // 前端指令：不經後端忙碌鎖，專案自身忙碌由各操作自行拒絕
     private async Task DispatchFrontendCliAsync(CliContext ctx, CliCommand command)
     {
-        if (FindFrontendByName(ctx, command.Target) is not { } project) return;
+        var target = CliTargetResolver.Frontend(InternalProjects.Concat(ExternalProjects), command.Target!);
+        if (target.Error != null)
+        {
+            ctx.Usage(target.Error);
+            return;
+        }
+        var project = target.Value!;
 
         switch (command.Kind)
         {
@@ -187,15 +209,6 @@ public partial class MainViewModel
         CliScope.Current?.Reject(CliConflict.FrontendBusy, $"前端專案「{project.Name}」有操作進行中", null,
             new CliSuggestion(null, "稍後重試"));
 
-    // 暫時用名稱不分大小寫直接比對；之後由目標解析器取代
-    private FrontendProject? FindFrontendByName(CliContext ctx, string? name)
-    {
-        var project = InternalProjects.Concat(ExternalProjects)
-            .FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (project == null) ctx.Usage($"找不到前端專案：{name}");
-        return project;
-    }
-
     // 切分支：名稱必須與本地／遠端清單其中一項完全相等才接受（同時擋掉以 - 開頭的參數注入）；不開選擇視窗
     private async Task CliSwitchBranchAsync(DockerProject project, string branch)
     {
@@ -254,23 +267,48 @@ public partial class MainViewModel
         await SelectProjectEnvironmentAsync(project.EnvironmentChoices.First(c => c.Name == name));
     }
 
-    // 暫時用名稱不分大小寫直接比對；之後由目標解析器取代
-    private DockerProject? FindProjectByName(CliContext ctx, string? name)
+    // status：不受忙碌與 Docker 狀態影響，直接回報目前畫面上的狀態
+    private void ReportStatusForCli(CliContext ctx)
     {
-        var project = Projects.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (project == null) ctx.Usage($"找不到專案：{name}");
-        return project;
-    }
+        var operation = IsOperating ? StatusMessage : null;
+        var frontends = InternalProjects.Concat(ExternalProjects).ToList();
 
-    private DockerService? FindServiceByName(CliContext ctx, string? target)
-    {
-        var parts = target?.Split('/') ?? [];
-        var project = parts.Length == 2 ? FindProjectByName(ctx, parts[0]) : null;
-        var service = project == null ? null : ProjectServices(project)
-            .FirstOrDefault(s => s.Name.Equals(parts[1], StringComparison.OrdinalIgnoreCase));
-        if (service == null && project != null) ctx.Usage($"找不到服務：{target}");
-        else if (parts.Length != 2) ctx.Usage($"服務寫法應為 <專案>/<服務>：{target}");
-        return service;
+        var lines = new List<string>();
+        if (operation != null) lines.Add($"進行中：{operation}");
+        foreach (var project in Projects)
+        {
+            lines.Add($"{project.Name}  {project.SelectedEnvironment}  {project.CurrentBranch}"
+                + (project.EnvironmentPendingRestart ? "  待重啟" : ""));
+            lines.AddRange(ProjectServices(project)
+                .Select(s => $"  {s.Name}  {s.Status}" + (s.IsFastDev ? "  FastDev" : "")));
+        }
+        lines.AddRange(frontends.Select(f => $"前端 {f.Name}@{f.FolderName}  {f.Group}  {f.Status}  {f.CurrentBranch}"));
+
+        ctx.Succeed(string.Join('\n', lines), new
+        {
+            operation,
+            projects = Projects.Select(p => new
+            {
+                name = p.Name,
+                environment = p.SelectedEnvironment,
+                pendingRestart = p.EnvironmentPendingRestart,
+                branch = p.CurrentBranch,
+                services = ProjectServices(p).Select(s => new
+                {
+                    name = s.Name,
+                    status = s.Status.ToString(),
+                    fastDev = s.IsFastDev,
+                }).ToList(),
+            }).ToList(),
+            frontends = frontends.Select(f => new
+            {
+                name = f.Name,
+                folderName = f.FolderName,
+                group = f.Group.ToString(),
+                status = f.Status.ToString(),
+                branch = f.CurrentBranch,
+            }).ToList(),
+        });
     }
 
     // 忙碌出口在覆寫 StatusMessage 之前呼叫，訊息才帶得到目前在跑什麼

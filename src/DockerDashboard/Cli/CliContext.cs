@@ -8,6 +8,7 @@ public sealed class CliContext(CliCommand command)
     private readonly List<CliItemResult> _reports = [];
     private readonly List<CliSuggestion> _suggestions = [];
     private string? _usage;
+    private (string Message, object Data)? _success;
 
     public CliCommand Command { get; } = command;
 
@@ -22,6 +23,12 @@ public sealed class CliContext(CliCommand command)
     public void Report(string target, string status, string message)
     {
         lock (_gate) _reports.Add(new CliItemResult(target, status, message));
+    }
+
+    /// <summary>查詢類指令：直接以此訊息與資料成功回應</summary>
+    public void Succeed(string message, object data)
+    {
+        lock (_gate) _success = (message, data);
     }
 
     public void Usage(string message)
@@ -40,6 +47,9 @@ public sealed class CliContext(CliCommand command)
         {
             if (_usage != null)
                 return new CliResponse(CliExitCode.Usage, "usage", _usage, [.. _suggestions], null);
+
+            if (_success is { } success)
+                return new CliResponse(CliExitCode.Ok, "ok", success.Message, [.. _suggestions], success.Data);
 
             if (_rejects.Count > 0)
             {
