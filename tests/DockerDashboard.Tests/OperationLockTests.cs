@@ -82,6 +82,33 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
+    public async Task 啟動的Port衝突詢問期間插入的操作被拒絕_啟動照常執行()
+    {
+        _env._api.Ports = "8080:80";
+        _env._web.Ports = "8080:80";
+        _env._web.Status = ContainerStatus.Running;
+        Task? intruder = null;
+        Vm.PortConflictResolver = _ =>
+        {
+            intruder ??= StartIntruderStop(_env._orders);
+            return Task.FromResult(true);
+        };
+
+        try
+        {
+            await Vm.ProjectUpCommand.ExecuteAsync(_env._alpha);
+
+            Assert.Single(_env._cli.UpCalls);
+            Assert.Empty(_env._cli.StopCalls);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
     public async Task 切到Production的確認期間插入的操作被拒絕()
     {
         Vm.ApplyProjectEnvironments(new AppSettings { AllowProductionEnvironment = true });
@@ -247,6 +274,49 @@ public class OperationLockTests : IDisposable
         await run.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Single(_env._cli.UpCalls);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 多目錄啟動全程持鎖_目錄之間不會被插隊()
+    {
+        _env._cli.UpGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = _env.Run("up --all");
+        await _env._cli.UpEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // 第一個目錄還在跑：任何其他操作都被擋
+        var second = await _env.Run("service stop beta/web");
+        Assert.Equal(CliExitCode.Rejected, second.ExitCode);
+
+        _env._cli.UpGate.SetResult();
+        Assert.Equal(CliExitCode.Ok, (await run).ExitCode);
+        Assert.Equal(2, _env._cli.UpCalls.Count);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 離開Fast_Dev的迴圈全程持鎖_結束後放鎖()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+
+        await Vm.ToggleProjectFastDevCommand.ExecuteAsync(_env._alpha);
+
+        Assert.Single(_env._cli.UpCalls);
+        Assert.False(_env._api.IsFastDev);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 手動熱重載逐目錄全程持鎖_結束後放鎖()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        await _env.MakeFastDevAsync(_env._web, "web-cid");
+        var builds = 0;
+        _env._build.OnBuild = () => builds++;
+
+        await Vm.ManualReloadCommand.ExecuteAsync(null);
+
+        Assert.Equal(2, builds);
         Assert.True(Idle);
     }
 }

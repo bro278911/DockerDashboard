@@ -114,6 +114,7 @@ MainWindow
 - 停止類批次操作（AllDown/ProjectDown）與 PullAll 使用 `Task.WhenAll` 並行執行
 - 所有啟動／套用最新 code／完整重建／離開 Fast Dev 一律走 `MainViewModel.StartServicesAsync(dir, scope)`：只 `up -d --build --no-deps` scope 內服務、override 含目錄內所有 Fast Dev 服務、非 .NET 服務照常 up；不要另寫整包 `up`。容器在跑的「重啟」是 `docker restart`，不經此流程
 - 單服務啟動（非完整重建）會依 compose `depends_on` 遞迴帶起「未執行」的依賴（`ExpandDependencies`；已在跑的不動）；up 後若 scope 內容器被重建（ID 改變），會自動 `docker restart` 同目錄中在跑且直接／間接依賴它的服務（nginx 的 proxy_pass 寫死主機名，後端換 IP 後會 502），失敗只警告不回滾
+- 批次／多目錄／多步驟流程（停止、多目錄啟動、離開 Fast Dev 迴圈、環境切換、手動重載）由最外層 `BeginHeldOperation()` 持鎖、`finally` 內 `EndHeldOperation()` 放鎖，並把持有中的 `CancellationTokenSource` 以 `heldCts` 參數往下傳給 `StartServicesAsync`／`RunOperationAsync`／`RunComposeBatchAsync`／`EnsureNoPortConflictAsync`；內層收到 `heldCts` 就不查忙碌、不搶鎖、不放鎖、不把 `IsOperating` 設回 false（否則熱重載補跑會在目錄之間插隊）。不得用 AsyncLocal 或旗標判斷擁有者。確認框與設定存取的 await 必須在持鎖之後
 - 熱重載遇操作進行中會記入 `_pendingReloadDirs`，操作結束（`OnIsOperatingChanged`）後補跑；Port 衝突在批次啟動開頭整批只問一次
 - 日誌一律用 `docker compose logs -f`（restart 後不中斷）；不再使用 `docker logs -f`
 - Views（`SettingsWindow`、`BranchSelectorWindow`）由 `MainViewModel` 直接實例化並呼叫 `ShowDialog()`，不透過 DI

@@ -227,33 +227,36 @@ public partial class MainViewModel
             .GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase)
             .Select(g => (Directory: g.Key, Scope: g.ToList()))
             .ToList();
-        if (IsBusy)
+        // 整批（確認框、Port 衝突詢問、逐目錄啟動）由這裡持有操作鎖，目錄之間與詢問期間都不會被插隊
+        var held = BeginHeldOperation();
+        if (held == null) return;
+        try
         {
-            RejectBusyForCli();
-            StatusMessage = "⚠ 已有操作進行中，請稍候";
-            return;
+            // Port 衝突整批只問一次（含會被帶起的依賴）；各目錄內的檢查保留，前面已處理的衝突不會再跳，
+            // 只有同批內不同 worktree 互相衝突這類真實新衝突才會再問
+            var all = groups.SelectMany(g => g.Scope.Concat(
+                ExpandDependencies(g.Scope, ServicesInDirectory(g.Directory)))).ToList();
+
+            // Production 確認要在停止衝突服務之前：拒絕時不能已經動到使用者的服務
+            if (!ConfirmProductionStart(all))
+            {
+                StatusMessage = "已取消以 Production 啟動";
+                return;
+            }
+
+            if (!await EnsureNoPortConflictAsync(all, held)) return;
+
+            // 一次取消代表整批取消：前一個目錄被取消就不再處理後續目錄
+            _lastOperationCancelled = false;
+            foreach (var (directory, scope) in groups)
+            {
+                await StartServicesAsync(directory, scope, environmentConfirmed: true, heldCts: held);
+                if (_lastOperationCancelled) break;
+            }
         }
-
-        // Port 衝突整批只問一次（含會被帶起的依賴）；各目錄內的檢查保留，前面已處理的衝突不會再跳，
-        // 只有同批內不同 worktree 互相衝突這類真實新衝突才會再問
-        var all = groups.SelectMany(g => g.Scope.Concat(
-            ExpandDependencies(g.Scope, ServicesInDirectory(g.Directory)))).ToList();
-
-        // Production 確認要在停止衝突服務之前：拒絕時不能已經動到使用者的服務
-        if (!ConfirmProductionStart(all))
+        finally
         {
-            StatusMessage = "已取消以 Production 啟動";
-            return;
-        }
-
-        if (!await EnsureNoPortConflictAsync(all)) return;
-
-        // 一次取消代表整批取消：前一個目錄被取消就不再處理後續目錄
-        _lastOperationCancelled = false;
-        foreach (var (directory, scope) in groups)
-        {
-            await StartServicesAsync(directory, scope, environmentConfirmed: true);
-            if (_lastOperationCancelled) break;
+            EndHeldOperation(held);
         }
     }
 
@@ -639,13 +642,22 @@ public partial class MainViewModel
         var services = ProjectServices(project);
         if (services.Any(s => s.IsFastDev))
         {
-            // 離開 Fast Dev：只還原原本在 Fast Dev 的服務，其他服務不動
-            _lastOperationCancelled = false;
-            foreach (var group in services.Where(s => s.IsFastDev)
-                         .GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
+            // 離開 Fast Dev：只還原原本在 Fast Dev 的服務，其他服務不動；整個迴圈持有同一把操作鎖
+            var held = BeginHeldOperation();
+            if (held == null) return;
+            try
             {
-                await StartServicesAsync(group.Key, group.ToList(), exitFastDev: true);
-                if (_lastOperationCancelled) break;
+                _lastOperationCancelled = false;
+                foreach (var group in services.Where(s => s.IsFastDev)
+                             .GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
+                {
+                    await StartServicesAsync(group.Key, group.ToList(), exitFastDev: true, heldCts: held);
+                    if (_lastOperationCancelled) break;
+                }
+            }
+            finally
+            {
+                EndHeldOperation(held);
             }
             return;
         }
@@ -676,14 +688,21 @@ public partial class MainViewModel
             StatusMessage = "⚠ 沒有 Fast Dev 服務可重載";
             return;
         }
-        foreach (var dir in dirs)
+        // 逐目錄重載整批持有同一把鎖；取消代表整批取消，不再處理後續目錄
+        var held = BeginHeldOperation();
+        if (held == null) return;
+        try
         {
-            if (IsBusy)
+            _lastOperationCancelled = false;
+            foreach (var dir in dirs)
             {
-                StatusMessage = "⚠ 已有操作進行中，請稍候";
-                return;
+                await OnFastDevSolutionChangedAsync(dir, heldCts: held);
+                if (_lastOperationCancelled) break;
             }
-            await OnFastDevSolutionChangedAsync(dir);
+        }
+        finally
+        {
+            EndHeldOperation(held);
         }
     }
 
@@ -1197,10 +1216,11 @@ public partial class MainViewModel
     // 熱重載：host 增量 build 目錄內所有 Fast Dev 服務（只有受影響專案的 dll 會變），重啟 dll 有變動的服務，
     // 另加 forceRestart（使用者明確要求套用最新 code 的那個服務，即使 dll 沒變也重啟）。
     // 已有操作進行中不可插隊：watcher 觸發（forceRestart 為 null）的記下目錄，操作結束後由 OnIsOperatingChanged 補跑；
-    // 使用者明確指定服務的呼叫則直接略過
-    internal async Task OnFastDevSolutionChangedAsync(string workingDirectory, DockerService? forceRestart = null)
+    // 使用者明確指定服務的呼叫則直接略過；heldCts 非 null 表示呼叫端已持有操作鎖（不查忙碌、不搶放鎖）
+    internal async Task OnFastDevSolutionChangedAsync(
+        string workingDirectory, DockerService? forceRestart = null, CancellationTokenSource? heldCts = null)
     {
-        if (IsBusy)
+        if (heldCts == null && IsBusy)
         {
             if (forceRestart == null)
             {
@@ -1267,7 +1287,7 @@ public partial class MainViewModel
             return failed.Count > 0
                 ? $"⚠ 重啟失敗：{string.Join(", ", failed)}"
                 : $"✅ 已熱重載 {targets.Count} 個服務";
-        }, forceRestart != null ? OwnerLabel(forceRestart) : null);
+        }, forceRestart != null ? OwnerLabel(forceRestart) : null, heldCts);
     }
 
     // 操作進行中被擋下的熱重載目錄；只在 UI 執行緒存取
