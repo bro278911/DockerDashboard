@@ -14,13 +14,14 @@ public class CliBackendTests : IDisposable
     private readonly FastDevReloadService _reload = new();
     private readonly string _dirA;
     private readonly string _dirB;
-    private readonly FakeCli _cli = new();
+    internal readonly FakeCli _cli = new();
+    internal readonly FakeGit _git = new();
     private readonly FakeHostBuild _build = new();
     private readonly SettingsService _settings;
-    private readonly MainViewModel _vm;
-    private readonly DockerProject _alpha;
+    internal readonly MainViewModel _vm;
+    internal readonly DockerProject _alpha;
     private readonly DockerProject _beta;
-    private readonly DockerService _api;
+    internal readonly DockerService _api;
     private readonly DockerService _orders;
     private readonly DockerService _web;
 
@@ -31,7 +32,7 @@ public class CliBackendTests : IDisposable
 
         _settings = new SettingsService(Path.Combine(_root, "settings.json"));
         _vm = new MainViewModel(
-            _cli, new FakeGit(), new ComposeFileScanner(new ScanCacheService(Path.Combine(_root, "cache.json"))),
+            _cli, _git, new ComposeFileScanner(new ScanCacheService(Path.Combine(_root, "cache.json"))),
             _settings, new ContainerMonitorService(_cli), _build, _reload,
             // UpdateService 建構子需要 Velopack 安裝環境，測試用不到更新功能，跳過建構子
             (UpdateService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UpdateService)),
@@ -94,7 +95,7 @@ public class CliBackendTests : IDisposable
         return project;
     }
 
-    private Task<CliResponse> Run(string line)
+    internal Task<CliResponse> Run(string line)
     {
         var parsed = CliCommandParser.Parse(line.Split(' '));
         return _vm.ExecuteCliAsync(parsed.Command!);
@@ -104,7 +105,7 @@ public class CliBackendTests : IDisposable
         Assert.IsAssignableFrom<IReadOnlyList<CliItemResult>>(response.Data);
 
     // 模擬服務先前已在 Fast Dev：旗標、持久化設定都就位
-    private async Task MakeFastDevAsync(DockerService service, string container)
+    internal async Task MakeFastDevAsync(DockerService service, string container)
     {
         var settings = await _settings.LoadAsync();
         MainViewModel.PersistFastDev(settings, service.WatchKey, new FastDevConfig
@@ -365,7 +366,7 @@ public class CliBackendTests : IDisposable
         Assert.DoesNotContain("xyz", JsonSerializer.Serialize(response));
     }
 
-    private sealed record UpCall(string Directory, List<string> Names);
+    internal sealed record UpCall(string Directory, List<string> Names);
 
     private sealed class FakeHostBuild : HostBuildService
     {
@@ -375,22 +376,37 @@ public class CliBackendTests : IDisposable
             Task.FromResult((0, string.Empty));
     }
 
-    private sealed class FakeGit : IGitService
+    // 分支清單、dirty 狀態與 pull 結果可設定，並記錄 checkout／pull 的呼叫；預設值與原本固定回傳相同
+    internal sealed class FakeGit : IGitService
     {
+        public string CurrentBranch { get; set; } = "";
+        public List<string> LocalBranches { get; } = [];
+        public List<string> RemoteBranches { get; } = [];
+        public bool Dirty { get; set; }
+        public GitPullResult PullResult { get; set; } = new(true, "", false, true, null, null);
+        public List<string> CheckoutCalls { get; } = [];
+        public List<string> PullCalls { get; } = [];
+
         public bool IsGitRepository(string folderPath) => false;
-        public Task<string> GetCurrentBranchAsync(string folderPath) => Task.FromResult("");
-        public Task<List<string>> GetLocalBranchesAsync(string folderPath) => Task.FromResult(new List<string>());
-        public Task<List<string>> GetRemoteBranchesAsync(string folderPath) => Task.FromResult(new List<string>());
-        public Task<bool> IsDirtyAsync(string folderPath) => Task.FromResult(false);
-        public Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName) =>
-            Task.FromResult((true, ""));
-        public Task<GitPullResult> PullAsync(string folderPath, string remoteBranch) =>
-            Task.FromResult(new GitPullResult(true, "", false, true, null, null));
+        public Task<string> GetCurrentBranchAsync(string folderPath) => Task.FromResult(CurrentBranch);
+        public Task<List<string>> GetLocalBranchesAsync(string folderPath) => Task.FromResult(new List<string>(LocalBranches));
+        public Task<List<string>> GetRemoteBranchesAsync(string folderPath) => Task.FromResult(new List<string>(RemoteBranches));
+        public Task<bool> IsDirtyAsync(string folderPath) => Task.FromResult(Dirty);
+        public Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName)
+        {
+            CheckoutCalls.Add(branchName);
+            return Task.FromResult((true, ""));
+        }
+        public Task<GitPullResult> PullAsync(string folderPath, string remoteBranch)
+        {
+            PullCalls.Add(remoteBranch);
+            return Task.FromResult(PullResult);
+        }
     }
 
     // 與 CliConfirmTests 的 FakeCli 相比，新增：down 記錄與回傳碼、各目錄 up 回傳碼、
     // up／stop 可用 TaskCompletionSource 卡住（供忙碌與取消測試）
-    private sealed class FakeCli : IDockerCliService
+    internal sealed class FakeCli : IDockerCliService
     {
         public List<UpCall> UpCalls { get; } = [];
         public List<string> DownCalls { get; } = [];

@@ -101,7 +101,16 @@ public partial class MainViewModel
         if (choice == null) return;
         var project = choice.Project;
         var target = choice.Name;
-        if (project.SelectedEnvironment == target) return;
+        if (project.SelectedEnvironment == target)
+        {
+            // CLI 下 --restart 要能對「已選定但容器還是舊環境」的專案生效；其餘情況維持原本直接返回
+            var cliPending = CliScope.Current != null && RunningFastDev(project).Any(s => s.AppliedEnvironment != target);
+            if (!cliPending)
+            {
+                CliScope.Current?.Report(project.Name, "ok", $"{project.Name} 已是 {target} 環境");
+                return;
+            }
+        }
         if (IsBusy)
         {
             RejectBusyForCli();
@@ -136,6 +145,7 @@ public partial class MainViewModel
         if (running.Count == 0)
         {
             StatusMessage = $"{project.Name} 環境已設為 {target}，下次啟動生效";
+            CliScope.Current?.Report(project.Name, "ok", StatusMessage);
             return;
         }
 
@@ -146,6 +156,11 @@ public partial class MainViewModel
         if (!restartNow)
         {
             StatusMessage = $"{project.Name} 環境已設為 {target}，重新啟動後生效";
+            if (CliScope.Current is { } notRestarted)
+            {
+                notRestarted.Report(project.Name, "ok", $"{project.Name} 環境已設為 {target}，待重啟後生效");
+                notRestarted.Suggest(new CliSuggestion($"dd env {project.Name} {target} --restart", "立即重啟套用環境"));
+            }
             return;
         }
 

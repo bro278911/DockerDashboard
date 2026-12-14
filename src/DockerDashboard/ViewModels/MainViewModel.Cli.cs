@@ -4,6 +4,7 @@ using Application = System.Windows.Application;
 using System.Windows.Interop;
 using DockerDashboard.Cli;
 using DockerDashboard.Models;
+using DockerDashboard.Services;
 
 namespace DockerDashboard.ViewModels;
 
@@ -86,6 +87,17 @@ public partial class MainViewModel
                     _ => ApplyLatestCodeServiceAsync(service),
                 });
                 break;
+            case CliCommandKind.Pull or CliCommandKind.Branch or CliCommandKind.Env:
+                if (FindProjectByName(ctx, command.Target) is not { } gitProject) break;
+                if (command.Kind == CliCommandKind.Env)
+                    await CliSelectEnvironmentAsync(gitProject, command.Value!);
+                else if (!gitProject.IsGitRepo)
+                    ctx.Report(gitProject.Name, "failed", $"{gitProject.Name} 不是 git 專案");
+                else if (command.Kind == CliCommandKind.Branch)
+                    await CliSwitchBranchAsync(gitProject, command.Value!);
+                else
+                    await PullBackendAsync(gitProject);
+                break;
             case CliCommandKind.Cancel:
                 if (IsOperating)
                 {
@@ -99,6 +111,64 @@ public partial class MainViewModel
                 ctx.Usage("此指令尚未支援");
                 break;
         }
+    }
+
+    // 切分支：名稱必須與本地／遠端清單其中一項完全相等才接受（同時擋掉以 - 開頭的參數注入）；不開選擇視窗
+    private async Task CliSwitchBranchAsync(DockerProject project, string branch)
+    {
+        if (IsBusy)
+        {
+            RejectBusyForCli();
+            return;
+        }
+
+        // 抓分支清單就開始 await，先佔住旗標，避免這段期間其他操作插隊並行
+        IsOperating = true;
+        try
+        {
+            var local = await _gitService.GetLocalBranchesAsync(project.FolderPath);
+            var remote = await _gitService.GetRemoteBranchesAsync(project.FolderPath);
+            var known = local.Union(remote).ToList();
+            if (!known.Contains(branch, StringComparer.Ordinal))
+            {
+                CliScope.Current?.Usage($"找不到分支：{branch}。可用分支：{string.Join(", ", known)}");
+                return;
+            }
+
+            if (project.IsDirty && !ConfirmDirtySwitch(project)) return;
+
+            await CheckoutBackendBranchAsync(project, branch);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"⚠ {project.Name} 分支切換失敗";
+            CliScope.Current?.Report(project.Name, "failed", StatusMessage);
+            AppendLog($"[例外] {ex.Message}");
+        }
+        finally
+        {
+            IsOperating = false;
+        }
+    }
+
+    // 切環境：Production 一律拒絕；其餘必須是該專案可選的環境
+    private async Task CliSelectEnvironmentAsync(DockerProject project, string environmentName)
+    {
+        if (environmentName.Equals(ProjectEnvironment.Production, StringComparison.OrdinalIgnoreCase))
+        {
+            CliScope.Current?.Reject(CliConflict.Production, $"「{project.Name}」切換至 Production 只能在畫面上確認。", null,
+                new CliSuggestion(null, "請在畫面上操作"));
+            return;
+        }
+
+        var name = project.AvailableEnvironments.FirstOrDefault(e => e.Equals(environmentName, StringComparison.OrdinalIgnoreCase));
+        if (name == null)
+        {
+            CliScope.Current?.Usage($"找不到環境：{environmentName}。可用環境：{string.Join(", ", project.AvailableEnvironments)}");
+            return;
+        }
+
+        await SelectProjectEnvironmentAsync(project.EnvironmentChoices.First(c => c.Name == name));
     }
 
     // 暫時用名稱不分大小寫直接比對；之後由目標解析器取代
