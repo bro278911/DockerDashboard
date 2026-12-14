@@ -103,6 +103,43 @@ public class CliTargetResolverTests
     }
 
     [Fact]
+    public void 不同專案的同名服務候選維持不帶目錄()
+    {
+        var alpha = Project("alpha", @"C:\a", "api");
+        alpha.ComposeFiles[0].Services[0].WorkingDirectory = @"C:\a\svc";
+        var beta = Project("beta", @"C:\b", "api");
+        beta.ComposeFiles[0].Services[0].WorkingDirectory = @"C:\b\svc";
+
+        var result = CliTargetResolver.Service([alpha, beta], "api");
+
+        Assert.Null(result.Value.Project);
+        Assert.DoesNotContain(@"C:\a\svc", result.Error);
+        Assert.DoesNotContain(@"C:\b\svc", result.Error);
+        Assert.DoesNotContain("CLI 無法區分", result.Error);
+    }
+
+    [Fact]
+    public void 同專案內服務重名時拒絕並列出各自的目錄()
+    {
+        var alpha = Project("alpha", @"C:\a", "db");
+        alpha.ComposeFiles[0].Services[0].WorkingDirectory = @"C:\a\one";
+        var second = new ComposeFile { DirectoryPath = @"C:\a\two", FileName = "docker-compose.yml" };
+        second.Services.Add(new DockerService { Name = "db", WorkingDirectory = @"C:\a\two" });
+        alpha.ComposeFiles.Add(second);
+
+        var result = CliTargetResolver.Service([alpha], "alpha/db");
+
+        Assert.Null(result.Value.Project);
+        Assert.Contains(@"C:\a\one", result.Error);
+        Assert.Contains(@"C:\a\two", result.Error);
+        Assert.Contains("同一專案內有同名服務，CLI 無法區分，請在 GUI 操作。", result.Error);
+        var lines = result.Error!.Split('\n').Where(l => l.StartsWith("  alpha/db")).ToList();
+        Assert.Equal(2, lines.Count);
+        Assert.NotEqual(lines[0], lines[1]);
+        Console.WriteLine(result.Error);
+    }
+
+    [Fact]
     public void 只寫服務名找不到時列出所有完整寫法()
     {
         var result = CliTargetResolver.Service(

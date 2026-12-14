@@ -47,8 +47,22 @@ public static class CliTargetResolver
         if (hits.Count == 1) return new(hits[0], null);
 
         if (hits.Count > 1)
-            return new(default, $"服務名稱不唯一：{name}。候選：\n" +
-                                string.Join('\n', hits.Select(x => $"  {x.Project.Name}/{x.Service.Name}")));
+        {
+            // 同專案內重名時各行寫法相同、指名語法無法區分：附上 compose 目錄並提示改用 GUI
+            var duplicated = hits
+                .GroupBy(x => $"{x.Project.Name}/{x.Service.Name}", StringComparer.OrdinalIgnoreCase)
+                .Where(g => g.Count() > 1)
+                .Select(g => g.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var lines = hits.Select(x =>
+            {
+                var full = $"{x.Project.Name}/{x.Service.Name}";
+                return duplicated.Contains(full) ? $"  {full}（{x.Service.WorkingDirectory}）" : $"  {full}";
+            });
+            var message = $"服務名稱不唯一：{name}。候選：\n" + string.Join('\n', lines);
+            if (duplicated.Count > 0) message += "\n同一專案內有同名服務，CLI 無法區分，請在 GUI 操作。";
+            return new(default, message);
+        }
 
         var available = all.SelectMany(p => p.ComposeFiles.SelectMany(c => c.Services).Select(s => $"{p.Name}/{s.Name}"));
         return new(default, $"找不到服務：{name}。可用服務：{string.Join(", ", available)}");
