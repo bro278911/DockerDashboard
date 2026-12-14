@@ -17,6 +17,7 @@ public class CliBackendTests : IDisposable
     internal readonly FakeCli _cli = new();
     internal readonly FakeGit _git = new();
     private readonly FakeHostBuild _build = new();
+    internal readonly FrontendProcessManager _frontend = new(new NodeProcessService());
     private readonly SettingsService _settings;
     internal readonly MainViewModel _vm;
     internal readonly DockerProject _alpha;
@@ -36,7 +37,7 @@ public class CliBackendTests : IDisposable
             _settings, new ContainerMonitorService(_cli), _build, _reload,
             // UpdateService 建構子需要 Velopack 安裝環境，測試用不到更新功能，跳過建構子
             (UpdateService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UpdateService)),
-            new FrontendProcessManager(new NodeProcessService()))
+            _frontend)
         {
             _dotnetSdkChecked = true,
             _dotnetSdkAvailable = true,
@@ -48,6 +49,7 @@ public class CliBackendTests : IDisposable
             ConfirmRestartForEnvironment = _ => throw new InvalidOperationException("CLI 路徑不得跳框"),
             ConfirmLeaveFastDev = _ => throw new InvalidOperationException("CLI 路徑不得跳框"),
             ConfirmStopPortConflicts = _ => throw new InvalidOperationException("CLI 路徑不得跳框"),
+            ConfirmFrontendReplace = (_, _) => throw new InvalidOperationException("CLI 路徑不得跳框"),
         };
 
         _api = NewService("api", _dirA);

@@ -98,6 +98,10 @@ public partial class MainViewModel
                 else
                     await PullBackendAsync(gitProject);
                 break;
+            case CliCommandKind.FrontendStart or CliCommandKind.FrontendStop
+                or CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch:
+                await DispatchFrontendCliAsync(ctx, command);
+                break;
             case CliCommandKind.Cancel:
                 if (IsOperating)
                 {
@@ -111,6 +115,85 @@ public partial class MainViewModel
                 ctx.Usage("此指令尚未支援");
                 break;
         }
+    }
+
+    // 前端指令：不經後端忙碌鎖，專案自身忙碌由各操作自行拒絕
+    private async Task DispatchFrontendCliAsync(CliContext ctx, CliCommand command)
+    {
+        if (FindFrontendByName(ctx, command.Target) is not { } project) return;
+
+        switch (command.Kind)
+        {
+            case CliCommandKind.FrontendStart:
+                if (project.IsStarting || project.IsGitBusy || project.IsOneShotRunning)
+                    RejectFrontendBusyForCli(project);
+                else
+                    await StartFrontendAsync(project);
+                break;
+            case CliCommandKind.FrontendStop:
+                await StopFrontendAsync(project);
+                break;
+            case CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch:
+                if (!project.IsGitRepo)
+                    ctx.Report(project.Name, "failed", $"{project.Name} 不是 git 專案");
+                else if (command.Kind == CliCommandKind.FrontendBranch)
+                    await CliSwitchFrontendBranchAsync(project, command.Value!);
+                else
+                    await PullFrontendAsync(project);
+                break;
+        }
+    }
+
+    // 前端切分支：與 CliSwitchBranchAsync 同規則；兩個確認點都先判定再決定中止，回應才列得出全部衝突
+    private async Task CliSwitchFrontendBranchAsync(FrontendProject project, string branch)
+    {
+        if (project.IsGitBusy || project.IsOneShotRunning || project.IsStarting)
+        {
+            RejectFrontendBusyForCli(project);
+            return;
+        }
+
+        project.IsGitBusy = true;
+        try
+        {
+            var local = await _gitService.GetLocalBranchesAsync(project.FolderPath);
+            var remote = await _gitService.GetRemoteBranchesAsync(project.FolderPath);
+            var known = local.Union(remote).ToList();
+            if (!known.Contains(branch, StringComparer.Ordinal))
+            {
+                CliScope.Current?.Usage($"找不到分支：{branch}。可用分支：{string.Join(", ", known)}");
+                return;
+            }
+
+            var runningOk = !project.IsDevRunning || ConfirmFrontendRunning(project, "切換分支");
+            var dirtyOk = !project.IsDirty || ConfirmFrontendDirtySwitch(project);
+            if (!runningOk || !dirtyOk) return;
+
+            await CheckoutFrontendBranchAsync(project, branch);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"⚠ {project.Name} 分支切換失敗";
+            CliScope.Current?.Report(project.Name, "failed", StatusMessage);
+            AppendFrontendLog(project, $"[例外] {ex.Message}");
+        }
+        finally
+        {
+            project.IsGitBusy = false;
+        }
+    }
+
+    private void RejectFrontendBusyForCli(FrontendProject project) =>
+        CliScope.Current?.Reject(CliConflict.FrontendBusy, $"前端專案「{project.Name}」有操作進行中", null,
+            new CliSuggestion(null, "稍後重試"));
+
+    // 暫時用名稱不分大小寫直接比對；之後由目標解析器取代
+    private FrontendProject? FindFrontendByName(CliContext ctx, string? name)
+    {
+        var project = InternalProjects.Concat(ExternalProjects)
+            .FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (project == null) ctx.Usage($"找不到前端專案：{name}");
+        return project;
     }
 
     // 切分支：名稱必須與本地／遠端清單其中一項完全相等才接受（同時擋掉以 - 開頭的參數注入）；不開選擇視窗
