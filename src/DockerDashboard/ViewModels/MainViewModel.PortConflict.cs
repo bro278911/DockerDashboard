@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 
@@ -86,8 +87,16 @@ public partial class MainViewModel
         var lines = conflicts
             .Select(c => $"Port {c.Port}：{OwnerLabel(c.Running)} 佔用（{c.Wanted.Name} 需要）")
             .Distinct();
-        var message = $"以下 Port 已被其他執行中服務佔用：\n\n{string.Join("\n", lines)}\n\n是否停止上述服務並繼續啟動？";
-        if (!ConfirmStopPortConflicts(message)) return false;
+        var listing = string.Join("\n", lines);
+        var message = $"以下 Port 已被其他執行中服務佔用：\n\n{listing}\n\n是否停止上述服務並繼續啟動？";
+        var fixes = conflicts.Select(c => c.Running).Distinct()
+            .Select(svc => ProjectOf(svc) != null
+                ? new CliSuggestion($"dd service stop {OwnerLabel(svc)}", "停掉佔用 Port 的服務")
+                : new CliSuggestion(null, $"Port 被 {svc.Name} 佔用，請自行停止"))
+            .ToArray();
+        if (!ConfirmOrReject(CliConflict.PortConflict, $"以下 Port 已被其他執行中服務佔用：\n{listing}",
+                "--stop-conflicts", () => ConfirmStopPortConflicts(message), fixes))
+            return false;
 
         // 停止衝突服務的 await 期間 UI 未被鎖住，須佔用 _operationCts 防止使用者疊加第二個操作；
         // 結束後釋放，讓呼叫端後續的 TryBeginOperation 能接手（同為 UI 執行緒接續，中間不會被插隊）

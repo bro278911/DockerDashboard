@@ -33,7 +33,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     internal bool _frontendProjectsLoaded;
     internal bool _dotnetSdkChecked;
     internal bool _dotnetSdkAvailable;
-    private CancellationTokenSource? _operationCts;
+    internal CancellationTokenSource? _operationCts;
 
     public ObservableCollection<DockerProject> Projects { get; } = [];
     public LogBuffer BackendLog { get; } = new();
@@ -566,6 +566,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return false;
         }

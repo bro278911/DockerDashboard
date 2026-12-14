@@ -14,6 +14,7 @@ public partial class MainViewModel
         if (project == null || !project.IsGitRepo) return;
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return;
         }
@@ -91,6 +92,7 @@ public partial class MainViewModel
         if (project == null || !project.IsGitRepo) return;
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return;
         }

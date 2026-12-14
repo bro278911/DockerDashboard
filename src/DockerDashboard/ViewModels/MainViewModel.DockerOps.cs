@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
+using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 using Microsoft.Win32;
@@ -194,6 +195,7 @@ public partial class MainViewModel
             .ToList();
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return;
         }
@@ -230,6 +232,14 @@ public partial class MainViewModel
             return;
         }
 
+        // 確認會先清掉 Fast Dev 旗標與 override，所以忙碌要在確認之前擋下
+        if (IsBusy)
+        {
+            RejectBusyForCli();
+            StatusMessage = "⚠ 已有操作進行中，請稍候";
+            return;
+        }
+
         if (!await ConfirmBatchOverridesFastDevAsync(AllServices())) return;
 
         await RunComposeBatchAsync(
@@ -252,6 +262,13 @@ public partial class MainViewModel
     private async Task ProjectDownAsync(DockerProject? project)
     {
         if (project == null) return;
+        if (IsBusy)
+        {
+            RejectBusyForCli();
+            StatusMessage = "⚠ 已有操作進行中，請稍候";
+            return;
+        }
+
         if (!await ConfirmBatchOverridesFastDevAsync(ProjectServices(project))) return;
 
         await RunComposeBatchAsync(
@@ -363,7 +380,12 @@ public partial class MainViewModel
     {
         if (service == null) return;
 
-        if (service.IsFastDev && !ConfirmLeaveFastDev(service))
+        if (service.IsFastDev && !ConfirmOrReject(
+                CliConflict.RebuildLeavesFastDev,
+                $"{service.Name} 正在 Fast Dev，完整重建會離開 Fast Dev。",
+                "--exit-fastdev",
+                () => ConfirmLeaveFastDev(service),
+                new CliSuggestion($"dd service apply {OwnerLabel(service)}", "套用最新 code，留在 Fast Dev")))
             return;
 
         await StartServicesAsync(service.WorkingDirectory, [service], exitFastDev: true);
@@ -551,6 +573,7 @@ public partial class MainViewModel
         {
             if (IsBusy)
             {
+                RejectBusyForCli();
                 StatusMessage = "⚠ 已有操作進行中，請稍候";
                 return;
             }
@@ -680,6 +703,7 @@ public partial class MainViewModel
         if (scope.Count == 0) return true;
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return false;
         }
@@ -1111,7 +1135,10 @@ public partial class MainViewModel
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ⏭ 已有操作進行中，操作結束後補跑熱重載");
             }
             else
+            {
+                RejectBusyForCli();
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ⏭ 已有操作進行中，略過熱重載");
+            }
             return;
         }
 
@@ -1175,7 +1202,12 @@ public partial class MainViewModel
 
     partial void OnIsOperatingChanged(bool value)
     {
-        if (!value) _ = DrainPendingReloadsAsync();
+        // 補跑是 GUI 來源的工作：不能沿用剛結束的 CLI 指令的來源標記
+        if (!value)
+        {
+            using (CliScope.Suppress())
+                _ = DrainPendingReloadsAsync();
+        }
     }
 
     // 每次只補跑一個目錄，該次操作結束會再觸發下一輪排空
@@ -1344,10 +1376,16 @@ public partial class MainViewModel
         if (fastDevServices.Count == 0) return true;
 
         var names = string.Join(", ", fastDevServices.Select(s => s.Name));
-        var result = System.Windows.MessageBox.Show(
-            $"下列服務正在 Fast Dev：\n{names}\n\n批次操作會用原本 image 重建、踩掉 Fast Dev（狀態會自動關閉）。要繼續嗎？",
-            "Fast Dev 提醒", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning);
-        if (result != System.Windows.MessageBoxResult.Yes) return false;
+        var confirmed = ConfirmOrReject(
+            CliConflict.BatchOverridesFastDev,
+            $"下列服務正在 Fast Dev，批次停止會踩掉 Fast Dev：{names}",
+            "--exit-fastdev",
+            () => System.Windows.MessageBox.Show(
+                $"下列服務正在 Fast Dev：\n{names}\n\n批次操作會用原本 image 重建、踩掉 Fast Dev（狀態會自動關閉）。要繼續嗎？",
+                "Fast Dev 提醒", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
+            == System.Windows.MessageBoxResult.Yes,
+            new CliSuggestion(null, "改對個別服務下指令"));
+        if (!confirmed) return false;
 
         var settings = await _settingsService.LoadAsync();
         foreach (var service in fastDevServices)

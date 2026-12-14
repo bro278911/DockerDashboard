@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
+using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 
@@ -103,6 +104,7 @@ public partial class MainViewModel
         if (project.SelectedEnvironment == target) return;
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return;
         }
@@ -114,7 +116,9 @@ public partial class MainViewModel
             return;
         }
 
-        if (target == ProjectEnvironment.Production && !ConfirmProductionEnvironment(project))
+        if (target == ProjectEnvironment.Production && !ConfirmOrReject(
+                CliConflict.Production, $"「{project.Name}」切換至 Production 只能在畫面上確認。", null,
+                () => ConfirmProductionEnvironment(project), new CliSuggestion(null, "請在畫面上操作")))
         {
             StatusMessage = $"已取消 {project.Name} 切換至 Production";
             return;
@@ -135,7 +139,11 @@ public partial class MainViewModel
             return;
         }
 
-        if (!ConfirmRestartForEnvironment(project))
+        // CLI 來源不問：帶 --restart 才重啟，否則回報待重啟
+        var restartNow = CliScope.Current is { } cli
+            ? cli.HasFlag("--restart")
+            : ConfirmRestartForEnvironment(project);
+        if (!restartNow)
         {
             StatusMessage = $"{project.Name} 環境已設為 {target}，重新啟動後生效";
             return;
@@ -168,7 +176,9 @@ public partial class MainViewModel
             .OfType<DockerProject>()
             .Where(p => p.IsProductionEnvironment)
             .Distinct();
-        return productionProjects.All(ConfirmProductionEnvironment);
+        return productionProjects.All(p => ConfirmOrReject(
+            CliConflict.Production, $"「{p.Name}」的環境是 Production，只能在畫面上確認後啟動。", null,
+            () => ConfirmProductionEnvironment(p), new CliSuggestion(null, "請在畫面上操作")));
     }
 
     // compose 的錯誤輸出可能原樣回顯 override 的內容行，寫進日誌前先遮蔽憑證值
