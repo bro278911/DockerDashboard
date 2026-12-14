@@ -109,6 +109,58 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
+    public async Task 單服務啟動的Port衝突詢問期間插入的操作被拒絕_啟動照常執行()
+    {
+        _env._api.Ports = "8080:80";
+        _env._web.Ports = "8080:80";
+        _env._web.Status = ContainerStatus.Running;
+        Task? intruder = null;
+        Vm.PortConflictResolver = _ =>
+        {
+            intruder ??= StartIntruderStop(_env._orders);
+            return Task.FromResult(true);
+        };
+
+        try
+        {
+            await Vm.StartServiceCommand.ExecuteAsync(_env._api);
+
+            Assert.Single(_env._cli.UpCalls);
+            Assert.Empty(_env._cli.StopCalls);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 單服務以Production啟動的確認期間插入的操作被拒絕()
+    {
+        _env._alpha.SelectedEnvironment = ProjectEnvironment.Production;
+        Task? intruder = null;
+        Vm.ConfirmProductionEnvironment = _ =>
+        {
+            intruder ??= StartIntruderStop(_env._orders);
+            return true;
+        };
+
+        try
+        {
+            await Vm.StartServiceCommand.ExecuteAsync(_env._api);
+
+            Assert.Single(_env._cli.UpCalls);
+            Assert.Empty(_env._cli.StopCalls);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
     public async Task 切到Production的確認期間插入的操作被拒絕()
     {
         Vm.ApplyProjectEnvironments(new AppSettings { AllowProductionEnvironment = true });

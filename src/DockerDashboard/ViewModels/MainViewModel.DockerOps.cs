@@ -785,17 +785,25 @@ public partial class MainViewModel
     // - 解析不到 FastDevConfig 的服務（nginx 等非 .NET）照常列入 up，只是不進 Fast Dev；
     // - exitFastDev=true：清掉 scope 內服務的 Fast Dev 旗標後以正式 image 啟動（不 host build）。
     // 回傳是否完整成功（取消、失敗、被其他操作擋下皆為 false）
-    // heldCts 非 null：呼叫端（批次／多目錄流程）已持有操作鎖，這裡不查忙碌、也不搶放鎖
+    // heldCts 非 null：呼叫端（批次／多目錄流程）已持有操作鎖，這裡不查忙碌、也不搶放鎖；
+    // null：自己從開頭持鎖到結束，Production 與 Port 衝突詢問期間也不會被插隊
     internal async Task<bool> StartServicesAsync(
         string workingDirectory, IReadOnlyList<DockerService> scope, bool exitFastDev = false,
         bool environmentConfirmed = false, string? cliTarget = null, CancellationTokenSource? heldCts = null)
     {
         if (scope.Count == 0) return true;
-        if (heldCts == null && IsBusy)
+        if (heldCts == null)
         {
-            RejectBusyForCli();
-            StatusMessage = "⚠ 已有操作進行中，請稍候";
-            return false;
+            var held = BeginHeldOperation();
+            if (held == null) return false;
+            try
+            {
+                return await StartServicesAsync(workingDirectory, scope, exitFastDev, environmentConfirmed, cliTarget, held);
+            }
+            finally
+            {
+                EndHeldOperation(held);
+            }
         }
 
         // Production 啟動保護：拒絕就中止，不改任何狀態（熱重載不走這裡，不重問）
