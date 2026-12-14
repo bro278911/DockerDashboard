@@ -23,7 +23,7 @@ public class CliBackendTests : IDisposable
     internal readonly DockerProject _alpha;
     private readonly DockerProject _beta;
     internal readonly DockerService _api;
-    private readonly DockerService _orders;
+    internal readonly DockerService _orders;
     private readonly DockerService _web;
 
     public CliBackendTests()

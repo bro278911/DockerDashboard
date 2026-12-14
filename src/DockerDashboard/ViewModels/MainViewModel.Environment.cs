@@ -164,6 +164,9 @@ public partial class MainViewModel
             return;
         }
 
+        // 環境已寫入；後面的重啟若被拒絕或失敗，回應仍要交代環境已經切換
+        CliScope.Current?.Report(project.Name, "ok", $"{project.Name} 環境已設為 {target}");
+
         // 使用者剛在上面確認過環境，啟動時不再重問
         // 一次取消代表整批取消：前一個目錄被取消就不再重啟後續目錄
         _lastOperationCancelled = false;

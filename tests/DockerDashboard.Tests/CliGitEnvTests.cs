@@ -155,6 +155,24 @@ public class CliGitEnvTests : IDisposable
     }
 
     [Fact]
+    public async Task env已切換但重啟被拒絕時回應含已切換的項目()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        // 同專案另一個在跑的服務佔著 api 要的 Port，重啟會因 Port 衝突被拒絕
+        _env._api.Ports = "8080:80";
+        _env._orders.Ports = "8080:80";
+        _env._orders.Status = ContainerStatus.Running;
+
+        var response = await _env.Run("env alpha Stage --restart");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.Equal(ProjectEnvironment.Stage, _env._alpha.SelectedEnvironment);
+        var items = Assert.IsAssignableFrom<IReadOnlyList<CliItemResult>>(response.Data);
+        Assert.Contains(items, i => i.Status == "ok" && i.Message.Contains(ProjectEnvironment.Stage));
+        Assert.Empty(_env._cli.UpCalls);
+    }
+
+    [Fact]
     public async Task 啟動途中環境被改成Production時CLI中止()
     {
         _env._build.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
