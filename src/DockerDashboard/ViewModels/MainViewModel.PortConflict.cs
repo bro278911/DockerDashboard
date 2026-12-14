@@ -113,6 +113,7 @@ public partial class MainViewModel
                 if (exitCode != 0)
                 {
                     AppendLog($"[{DateTime.Now:HH:mm:ss}] ❌ 停止 {svc.Name} 失敗 (exit {exitCode})，Port 可能仍被佔用，已中止啟動");
+                    CliScope.Current?.Report(svc.Name, "failed", $"停止 {svc.Name} 失敗 (exit {exitCode})，Port 可能仍被佔用，已中止啟動");
                     return false;
                 }
                 // 不等非同步刷新：後續各目錄的 Port 檢查馬上要看到它已停止，否則同批會對同一個服務再問一次

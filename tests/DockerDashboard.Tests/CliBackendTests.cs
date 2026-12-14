@@ -257,6 +257,26 @@ public class CliBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task Port衝突停服務失敗時回1且訊息指出停止失敗()
+    {
+        _api.Ports = "8080:80";
+        _web.Ports = "8080:80";
+        _web.Status = ContainerStatus.Running;
+        _cli.StopExitCode = 1;
+        var statusBefore = _vm.StatusMessage;
+
+        var response = await Run("service start alpha/api --stop-conflicts");
+
+        Assert.Equal(CliExitCode.Failed, response.ExitCode);
+        var item = Assert.Single(Items(response));
+        Assert.Equal("failed", item.Status);
+        Assert.Equal("web", item.Target);
+        Assert.Contains("web", response.Message);
+        Assert.NotEqual(statusBefore, response.Message);
+        Assert.Empty(_cli.UpCalls);
+    }
+
+    [Fact]
     public async Task 選定環境為Production的專案up一律拒絕()
     {
         _alpha.SelectedEnvironment = ProjectEnvironment.Production;
@@ -376,6 +396,7 @@ public class CliBackendTests : IDisposable
         public List<string> DownCalls { get; } = [];
         public List<(string Dir, string? Name)> StopCalls { get; } = [];
         public int UpExitCode { get; set; }
+        public int StopExitCode { get; set; }
         public Dictionary<string, int> UpExitByDirectory { get; } = new(StringComparer.OrdinalIgnoreCase);
         public string[] EmitOutput { get; set; } = [];
         public TaskCompletionSource? UpGate { get; set; }
@@ -421,7 +442,7 @@ public class CliBackendTests : IDisposable
             lock (StopCalls) StopCalls.Add((workingDirectory, serviceName));
             StopEntered.TrySetResult();
             if (StopGate != null) await StopGate.Task.WaitAsync(ct);
-            return (0, string.Empty);
+            return (StopExitCode, string.Empty);
         }
 
         public Task<string> GetContainerLogsAsync(string containerNameOrId, int tail = 30, CancellationToken ct = default) => throw new NotSupportedException();
