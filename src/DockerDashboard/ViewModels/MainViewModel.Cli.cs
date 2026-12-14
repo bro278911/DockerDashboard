@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using Application = System.Windows.Application;
 using System.Windows.Interop;
 using DockerDashboard.Cli;
+using DockerDashboard.Models;
 
 namespace DockerDashboard.ViewModels;
 
@@ -19,6 +20,104 @@ public partial class MainViewModel
 
         cli.Reject(conflict, message, requiredFlag, fixes);
         return false;
+    }
+
+    // CLI 指令入口：先擋「還在啟動／對話框開著／Docker 不通」，再在 CLI 來源標記內執行對應的既有操作。
+    // 目前只接後端種類，其餘種類由後續 task 補上
+    internal async Task<CliResponse> ExecuteCliAsync(CliCommand command)
+    {
+        if (command.Kind == CliCommandKind.Help)
+            return new CliResponse(CliExitCode.Ok, "ok", CliCommandParser.HelpText, [], null);
+
+        var ctx = new CliContext(command);
+        if (!_dockerProjectsLoaded)
+        {
+            ctx.Reject(CliConflict.Other, "專案清單尚未載入完成", null,
+                new CliSuggestion(null, "程式仍在啟動，稍後重試"));
+            return ctx.ToResponse(StatusMessage);
+        }
+
+        if (IsModalDialogOpen())
+        {
+            ctx.Reject(CliConflict.DialogOpen, "畫面上有對話框開著", null,
+                new CliSuggestion(null, "請先在畫面上關閉對話框"));
+            return ctx.ToResponse(StatusMessage);
+        }
+
+        var needsDocker = command.Kind is CliCommandKind.Up or CliCommandKind.Down
+            or CliCommandKind.ServiceStart or CliCommandKind.ServiceStop or CliCommandKind.ServiceRestart
+            or CliCommandKind.ServiceRebuild or CliCommandKind.ServiceApply;
+        if (needsDocker && !IsDockerAvailable)
+        {
+            ctx.Reject(CliConflict.DockerUnavailable, "Docker 未連線", null,
+                new CliSuggestion(null, "請在畫面上處理"));
+            return ctx.ToResponse(StatusMessage);
+        }
+
+        using (CliScope.Enter(ctx))
+            await DispatchBackendCliAsync(ctx, command);
+        return ctx.ToResponse(StatusMessage);
+    }
+
+    private async Task DispatchBackendCliAsync(CliContext ctx, CliCommand command)
+    {
+        switch (command.Kind)
+        {
+            case CliCommandKind.Up when command.All:
+                await StartScopeAsync(AllServices());
+                break;
+            case CliCommandKind.Down when command.All:
+                await AllDownAsync();
+                break;
+            case CliCommandKind.Up or CliCommandKind.Down:
+                if (FindProjectByName(ctx, command.Target) is not { } project) break;
+                if (command.Kind == CliCommandKind.Up) await ProjectUpAsync(project);
+                else await ProjectDownAsync(project);
+                break;
+            case CliCommandKind.ServiceStart or CliCommandKind.ServiceStop or CliCommandKind.ServiceRestart
+                or CliCommandKind.ServiceRebuild or CliCommandKind.ServiceApply:
+                if (FindServiceByName(ctx, command.Target) is not { } service) break;
+                await (command.Kind switch
+                {
+                    CliCommandKind.ServiceStart => StartServiceAsync(service),
+                    CliCommandKind.ServiceStop => StopServiceAsync(service),
+                    CliCommandKind.ServiceRestart => RestartServiceAsync(service),
+                    CliCommandKind.ServiceRebuild => RebuildRestartServiceAsync(service),
+                    _ => ApplyLatestCodeServiceAsync(service),
+                });
+                break;
+            case CliCommandKind.Cancel:
+                if (IsOperating)
+                {
+                    CancelOperation();
+                    ctx.Report("cancel", "ok", "已送出取消");
+                }
+                else
+                    ctx.Report("cancel", "failed", "目前沒有進行中的操作");
+                break;
+            default:
+                ctx.Usage("此指令尚未支援");
+                break;
+        }
+    }
+
+    // 暫時用名稱不分大小寫直接比對；之後由目標解析器取代
+    private DockerProject? FindProjectByName(CliContext ctx, string? name)
+    {
+        var project = Projects.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (project == null) ctx.Usage($"找不到專案：{name}");
+        return project;
+    }
+
+    private DockerService? FindServiceByName(CliContext ctx, string? target)
+    {
+        var parts = target?.Split('/') ?? [];
+        var project = parts.Length == 2 ? FindProjectByName(ctx, parts[0]) : null;
+        var service = project == null ? null : ProjectServices(project)
+            .FirstOrDefault(s => s.Name.Equals(parts[1], StringComparison.OrdinalIgnoreCase));
+        if (service == null && project != null) ctx.Usage($"找不到服務：{target}");
+        else if (parts.Length != 2) ctx.Usage($"服務寫法應為 <專案>/<服務>：{target}");
+        return service;
     }
 
     // 忙碌出口在覆寫 StatusMessage 之前呼叫，訊息才帶得到目前在跑什麼

@@ -101,25 +101,41 @@ public partial class MainViewModel
         var errors = new ConcurrentBag<string>();
         IDisposable? refreshScope = _monitor.SuspendRefreshes();
 
+        var cli = CliScope.Current;
         var tasks = composeFiles.Select(async compose =>
         {
+            var target = DirectoryLabel(compose.DirectoryPath);
             try
             {
-                if (ct.IsCancellationRequested) return;
+                if (ct.IsCancellationRequested)
+                {
+                    cli?.Report(target, "cancelled", $"{compose.FileName} 已取消");
+                    return;
+                }
                 var (exitCode, _) = await cliOp(compose.DirectoryPath, ct);
                 if (ct.IsCancellationRequested)
+                {
                     AppendLog($"[{DateTime.Now:HH:mm:ss}] ⏹ {compose.FileName} 已取消");
+                    cli?.Report(target, "cancelled", $"{compose.FileName} 已取消");
+                }
                 else if (exitCode != 0)
+                {
                     errors.Add(compose.FileName);
+                    cli?.Report(target, "failed", $"{compose.FileName} 失敗 (exit code: {exitCode})");
+                }
+                else
+                    cli?.Report(target, "ok", $"{compose.FileName} 完成");
             }
             catch (OperationCanceledException)
             {
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ⏹ {compose.FileName} 已取消");
+                cli?.Report(target, "cancelled", $"{compose.FileName} 已取消");
             }
             catch (Exception ex)
             {
                 errors.Add($"{compose.FileName}: {ex.Message}");
                 AppendLog($"[例外] {ex.Message}");
+                cli?.Report(target, "failed", $"{compose.FileName}: {ex.Message}");
             }
         });
 
@@ -172,10 +188,17 @@ public partial class MainViewModel
             : SelectedProject != null ? ProjectServices(SelectedProject)
             : AllServices();
 
+        await StartScopeAsync(scope);
+    }
+
+    // 範圍已定之後的啟動流程；GUI 傳依選取算出的範圍，CLI 的 up --all 傳全部服務
+    private async Task StartScopeAsync(List<DockerService> scope)
+    {
         var targets = scope.Where(ShouldEnableFastDev).ToList();
         if (targets.Count == 0)
         {
             StatusMessage = "選取的服務都已在執行";
+            CliScope.Current?.Report("up", "ok", StatusMessage);
             return;
         }
 
@@ -284,7 +307,7 @@ public partial class MainViewModel
     private async Task StartServiceAsync(DockerService? service)
     {
         if (service == null) return;
-        await StartServicesAsync(service.WorkingDirectory, [service]);
+        await StartServicesAsync(service.WorkingDirectory, [service], cliTarget: OwnerLabel(service));
     }
 
     [RelayCommand]
@@ -302,6 +325,7 @@ public partial class MainViewModel
         AppendLog($"[{DateTime.Now:HH:mm:ss}] ■ 停止 {service.Name}");
 
         bool wasCancelled = false;
+        var failed = false;
         string? resultMessage = null;
         try
         {
@@ -309,6 +333,7 @@ public partial class MainViewModel
                 service.WorkingDirectory, AppendLog, service.Name, ct);
             if (exitCode != 0)
             {
+                failed = true;
                 resultMessage = $"⚠ {service.Name} 停止失敗";
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ❌ {service.Name} 停止失敗 (exit code: {exitCode})");
             }
@@ -324,6 +349,7 @@ public partial class MainViewModel
         }
         catch (Exception ex)
         {
+            failed = true;
             resultMessage = $"⚠ {service.Name} 停止失敗: {ex.Message}";
             AppendLog($"[例外] {ex.Message}");
         }
@@ -339,6 +365,7 @@ public partial class MainViewModel
         }
 
         StatusMessage = wasCancelled ? "⏹ 操作已取消" : resultMessage ?? StatusMessage;
+        CliScope.Current?.Report(OwnerLabel(service), wasCancelled ? "cancelled" : failed ? "failed" : "ok", StatusMessage);
     }
 
     // 容器在跑一律 docker restart（Fast Dev 靠掛載的 dll、一般服務靠既有 image，都不需重建）；沒在跑則走統一啟動
@@ -348,7 +375,7 @@ public partial class MainViewModel
         if (service == null) return;
         if (!service.IsRunning)
         {
-            await StartServicesAsync(service.WorkingDirectory, [service]);
+            await StartServicesAsync(service.WorkingDirectory, [service], cliTarget: OwnerLabel(service));
             return;
         }
 
@@ -365,7 +392,8 @@ public partial class MainViewModel
                 }
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ✅ {service.Name} 重啟完成");
                 return $"✅ {service.Name} 已重啟";
-            });
+            },
+            OwnerLabel(service));
     }
 
     // compose 多半不設 container_name（實際名 <project>-<service>-1），用 monitor 回填的 ContainerId 最保險
@@ -388,7 +416,7 @@ public partial class MainViewModel
                 new CliSuggestion($"dd service apply {OwnerLabel(service)}", "套用最新 code，留在 Fast Dev")))
             return;
 
-        await StartServicesAsync(service.WorkingDirectory, [service], exitFastDev: true);
+        await StartServicesAsync(service.WorkingDirectory, [service], exitFastDev: true, cliTarget: OwnerLabel(service));
     }
 
     internal Func<DockerService, bool> ConfirmLeaveFastDev { get; set; } = service =>
@@ -580,7 +608,7 @@ public partial class MainViewModel
             await OnFastDevSolutionChangedAsync(service.WorkingDirectory, service);
             return;
         }
-        await StartServicesAsync(service.WorkingDirectory, [service]);
+        await StartServicesAsync(service.WorkingDirectory, [service], cliTarget: OwnerLabel(service));
     }
 
     [RelayCommand]
@@ -648,7 +676,9 @@ public partial class MainViewModel
     // 單一操作鎖＋進度＋取消＋收尾。work 回傳完成後要顯示的訊息（null = 不覆寫狀態列）。
     // 訊息延後到 ForceRefreshAsync 刷新容器清單「之後」才顯示，避免容器列表還沒轉為執行中就看到「已啟動」。
     // 回傳是否取得了操作鎖
-    private async Task<bool> RunOperationAsync(string startStatus, string startLog, Func<CancellationToken, Task<string?>> work)
+    // cliTarget 非 null 且為 CLI 來源時，結束時回報一筆結果：取消 = cancelled；例外或訊息以 ⚠ 開頭 = failed；其餘 ok
+    private async Task<bool> RunOperationAsync(
+        string startStatus, string startLog, Func<CancellationToken, Task<string?>> work, string? cliTarget = null)
     {
         if (!TryBeginOperation()) return false;
         var cts = _operationCts!;
@@ -660,6 +690,7 @@ public partial class MainViewModel
         AppendLog($"[{DateTime.Now:HH:mm:ss}] {startLog}");
 
         bool wasCancelled;
+        var failed = false;
         string? resultMessage = null;
         try
         {
@@ -671,6 +702,7 @@ public partial class MainViewModel
         }
         catch (Exception ex)
         {
+            failed = true;
             resultMessage = $"⚠ 操作失敗: {ex.Message}";
             AppendLog($"[例外] {ex.Message}");
         }
@@ -687,6 +719,10 @@ public partial class MainViewModel
         }
 
         StatusMessage = wasCancelled ? "⏹ 操作已取消" : resultMessage ?? StatusMessage;
+        if (cliTarget != null)
+            CliScope.Current?.Report(cliTarget,
+                wasCancelled ? "cancelled" : failed || resultMessage?.StartsWith("⚠") == true ? "failed" : "ok",
+                StatusMessage);
         return true;
     }
 
@@ -698,7 +734,7 @@ public partial class MainViewModel
     // 回傳是否完整成功（取消、失敗、被其他操作擋下皆為 false）
     internal async Task<bool> StartServicesAsync(
         string workingDirectory, IReadOnlyList<DockerService> scope, bool exitFastDev = false,
-        bool environmentConfirmed = false)
+        bool environmentConfirmed = false, string? cliTarget = null)
     {
         if (scope.Count == 0) return true;
         if (IsBusy)
@@ -735,7 +771,8 @@ public partial class MainViewModel
         var started = await RunOperationAsync(
             exitFastDev ? "正在以正式 image 啟動..." : "正在啟動...",
             exitFastDev ? $"🔨 以正式 image 啟動 {names}（離開 Fast Dev）" : $"▶ 啟動 {names}",
-            async ct =>
+            cliTarget: cliTarget ?? DirectoryLabel(workingDirectory),
+            work: async ct =>
             {
                 var idsBefore = scope.Distinct().ToDictionary(s => s, s => s.ContainerId);
                 var appliedEnvironments = new List<(DockerService Service, string Environment)>();
@@ -1194,7 +1231,7 @@ public partial class MainViewModel
             return failed.Count > 0
                 ? $"⚠ 重啟失敗：{string.Join(", ", failed)}"
                 : $"✅ 已熱重載 {targets.Count} 個服務";
-        });
+        }, forceRestart != null ? OwnerLabel(forceRestart) : null);
     }
 
     // 操作進行中被擋下的熱重載目錄；只在 UI 執行緒存取
@@ -1361,6 +1398,15 @@ public partial class MainViewModel
         catch { _dotnetSdkAvailable = false; }
         _dotnetSdkChecked = true;
         return _dotnetSdkAvailable;
+    }
+
+    // CLI 回報用的目錄層級目標名：<專案名>/<目錄名>
+    private string DirectoryLabel(string directory)
+    {
+        var project = Projects.FirstOrDefault(p => p.ComposeFiles.Any(c =>
+            string.Equals(c.DirectoryPath, directory, StringComparison.OrdinalIgnoreCase) ||
+            c.Services.Any(s => string.Equals(s.WorkingDirectory, directory, StringComparison.OrdinalIgnoreCase))));
+        return $"{project?.Name}/{Path.GetFileName(directory.TrimEnd('\\', '/'))}";
     }
 
     private List<DockerService> AllServices() =>
