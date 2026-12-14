@@ -98,6 +98,17 @@ MainWindow
 - 批次操作遇取消（`_lastOperationCancelled`）即停止處理後續目錄；可選環境掃描以 `EnvironmentScanVersion` 與 allow 旗標丟棄過期結果。
 - 注意：Stage 首次使用要實測 AuthenticationBackend（未驗證其 Stage 設定能在本機容器啟動）；注入的服務主體需有對應 Blob／Key Vault 權限；本機容器會共用同環境的 Data Protection key ring（可能與雲端實例互相影響）。
 
+### CLI 控制（dd.exe）
+
+`src/DockerDashboard.Cli`（assembly 名 `dd`）是薄的 console 前端，透過 named pipe 控制執行中的 GUI；發布時與主程式同進 `publish/`，隨 Velopack 一起安裝更新（release.yml 與 `scripts/release.ps1` 各有一步 CLI publish，CI 另跑 CLI build，因為測試專案不參考它）。
+
+- **pipe 名稱**：`CliPipe.DefaultName` = `"DockerDashboard.cli." + 目前使用者 SID`，伺服器與用戶端都用 `PipeOptions.CurrentUserOnly`。`CliPipe.cs` 同時編進 `dd.exe`，只能用 BCL，不得引用主專案其他型別。
+- **`dd.exe` 不解析指令**：只把 argv 原樣送出、印出回應、以回應的 exit code 結束；解析（`CliCommandParser`）、目標解析（`CliTargetResolver`）與說明文字（`dd help`）都在 GUI 端，避免兩邊版本不同造成解析不一致。連不上 pipe 一律 exit code 3。
+- **`CliScope`**：以 `AsyncLocal<CliContext?>` 標記「這條呼叫鏈來自 CLI」，GUI 來源為 null；不用 `MainViewModel` 上的欄位，因為前端指令不經後端忙碌鎖，GUI 與 CLI 的操作可以交錯。`CliContext` 收集該次指令的拒絕、逐項結果與建議，最後轉成 `CliResponse`。要讓後續工作以 GUI 來源執行用 `CliScope.Suppress()`。
+- **慣例：新增會跳框的確認點必須經 `MainViewModel.ConfirmOrReject(conflict, message, requiredFlag, askGui, fixes)`**。GUI 來源執行 `askGui`（照舊跳框）；CLI 來源帶 `requiredFlag` 即放行，否則記下拒絕與建議、回 false，不跳框。直接呼叫 `MessageBox.Show` 而不經它，CLI 路徑經過時 GUI 會卡在對話框等人按。
+- exit code 見 `CliExitCode`：0 成功、1 失敗或被取消、2 因衝突被拒絕、3 連不上 GUI、64 用法錯誤。
+- 主視窗被模態對話框擋住時（`IsModalDialogOpen`）除 `help` 外的 CLI 指令（含 `status`）直接拒絕。
+
 ## 重要慣例
 
 - 停止類批次操作（AllDown/ProjectDown）與 PullAll 使用 `Task.WhenAll` 並行執行
