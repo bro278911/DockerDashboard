@@ -136,7 +136,6 @@ public class CliTargetResolverTests
         var lines = result.Error!.Split('\n').Where(l => l.StartsWith("  alpha/db")).ToList();
         Assert.Equal(2, lines.Count);
         Assert.NotEqual(lines[0], lines[1]);
-        Console.WriteLine(result.Error);
     }
 
     [Fact]
