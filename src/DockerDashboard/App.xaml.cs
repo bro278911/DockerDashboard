@@ -34,7 +34,23 @@ public partial class App : System.Windows.Application
         }
 
         // ExecuteCliAsync 讀 ObservableCollection 並仰賴 UI 執行緒的忙碌檢查，必須在 Dispatcher 上跑
-        var response = await await Current.Dispatcher.InvokeAsync(() => vm.ExecuteCliAsync(command));
+        return await ExecuteAndRenderAsync(command,
+            async c => await await Current.Dispatcher.InvokeAsync(() => vm.ExecuteCliAsync(c)));
+    }
+
+    // 執行拋例外時也走同一條渲染路徑，--json 呼叫端才拿得到合法 JSON 與 exit code 1
+    internal static async Task<(int ExitCode, string Output)> ExecuteAndRenderAsync(
+        CliCommand command, Func<CliCommand, Task<CliResponse>> execute)
+    {
+        CliResponse response;
+        try
+        {
+            response = await execute(command);
+        }
+        catch (Exception ex)
+        {
+            response = new CliResponse(CliExitCode.Failed, "failed", ex.Message, [], null);
+        }
         return (response.ExitCode, CliResponseRenderer.Render(response, command.Json));
     }
 

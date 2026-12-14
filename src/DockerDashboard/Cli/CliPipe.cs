@@ -42,7 +42,7 @@ public static class CliPipe
             return (doc.RootElement.GetProperty("exitCode").GetInt32(),
                 doc.RootElement.GetProperty("output").GetString() ?? "");
         }
-        catch (Exception ex) when (ex is TimeoutException or IOException)
+        catch (Exception ex) when (ex is TimeoutException or IOException or UnauthorizedAccessException)
         {
             return (NotRunningExitCode, NotRunningMessage);
         }
