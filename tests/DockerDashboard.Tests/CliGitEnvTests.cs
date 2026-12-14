@@ -154,6 +154,22 @@ public class CliGitEnvTests : IDisposable
         Assert.Empty(_env._cli.UpCalls);
     }
 
+    [Fact]
+    public async Task 啟動途中環境被改成Production時CLI中止()
+    {
+        _env._build.Gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var run = _env.Run("up alpha");
+        await _env._build.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        _env._alpha.SelectedEnvironment = ProjectEnvironment.Production;
+        _env._build.Gate.SetResult();
+        var response = await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(CliExitCode.Failed, response.ExitCode);
+        Assert.Contains("Production", response.Message);
+        Assert.Empty(_env._cli.UpCalls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

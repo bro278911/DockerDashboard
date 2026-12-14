@@ -16,7 +16,7 @@ public class CliBackendTests : IDisposable
     private readonly string _dirB;
     internal readonly FakeCli _cli = new();
     internal readonly FakeGit _git = new();
-    private readonly FakeHostBuild _build = new();
+    internal readonly FakeHostBuild _build = new();
     internal readonly FrontendProcessManager _frontend = new(new NodeProcessService());
     private readonly SettingsService _settings;
     internal readonly MainViewModel _vm;
@@ -402,12 +402,19 @@ public class CliBackendTests : IDisposable
 
     internal sealed record UpCall(string Directory, List<string> Names);
 
-    private sealed class FakeHostBuild : HostBuildService
+    internal sealed class FakeHostBuild : HostBuildService
     {
-        public override Task<(int ExitCode, string Output)> BuildAsync(
+        public TaskCompletionSource? Gate { get; set; }
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async Task<(int ExitCode, string Output)> BuildAsync(
             string? solutionPath, IReadOnlyList<string> serviceProjectFullPaths,
-            Action<string> onOutput, CancellationToken ct) =>
-            Task.FromResult((0, string.Empty));
+            Action<string> onOutput, CancellationToken ct)
+        {
+            Entered.TrySetResult();
+            if (Gate != null) await Gate.Task.WaitAsync(ct);
+            return (0, string.Empty);
+        }
     }
 
     // 分支清單、dirty 狀態與 pull 結果可設定，並記錄 checkout／pull 的呼叫；預設值與原本固定回傳相同

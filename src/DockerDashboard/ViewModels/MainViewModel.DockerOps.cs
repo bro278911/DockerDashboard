@@ -837,6 +837,12 @@ public partial class MainViewModel
 
                     // override 與成功後記錄的套用環境必須是同一份值：up 可能跑數分鐘，期間專案環境可能被改
                     appliedEnvironments = resolved.Select(r => (r.Service, EnvironmentOf(r.Service))).ToList();
+                    // CLI 不得以 Production 啟動；開頭的檢查之後環境可能被畫面改成 Production，這裡補擋（走與 build 失敗相同的失敗出口）
+                    if (CliScope.Current != null && appliedEnvironments.Any(a => a.Environment == ProjectEnvironment.Production))
+                    {
+                        AppendLog($"[{DateTime.Now:HH:mm:ss}] ❌ 環境在操作途中變成 Production，已中止");
+                        return "⚠ 環境在操作途中變成 Production，Production 只能在畫面上啟動";
+                    }
                     var overridePath = await SyncFastDevOverrideAsync(workingDirectory, settings, secrets);
 
                     StatusMessage = "正在啟動容器...";
