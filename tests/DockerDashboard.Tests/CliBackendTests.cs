@@ -344,7 +344,7 @@ public class CliBackendTests : IDisposable
     [Fact]
     public async Task Docker無法連線時拒絕()
     {
-        _vm.IsDockerAvailable = false;
+        _cli.DockerAvailable = false;
 
         var response = await Run("up alpha");
 
@@ -354,6 +354,18 @@ public class CliBackendTests : IDisposable
 
         // cancel 不受 Docker 連線狀態影響
         Assert.Equal(CliExitCode.Failed, (await Run("cancel")).ExitCode);
+    }
+
+    [Fact]
+    public async Task 啟動時Docker未連線但之後恢復時CLI照常執行()
+    {
+        _vm.IsDockerAvailable = false;
+        _cli.DockerAvailable = true;
+
+        var response = await Run("up alpha");
+
+        Assert.NotEqual(CliExitCode.Rejected, response.ExitCode);
+        Assert.NotEmpty(_cli.UpCalls);
     }
 
     [Fact]
@@ -427,7 +439,9 @@ public class CliBackendTests : IDisposable
         public string WslDistroName { get; set; } = "";
         public int BuildKitParallelism { get; set; }
 
-        public Task<bool> IsDockerAvailableAsync(CancellationToken ct = default) => Task.FromResult(true);
+        public bool DockerAvailable { get; set; } = true;
+
+        public Task<bool> IsDockerAvailableAsync(CancellationToken ct = default) => Task.FromResult(DockerAvailable);
         public Task<List<ContainerInfo>?> GetRunningContainersAsync(CancellationToken ct = default) =>
             Task.FromResult<List<ContainerInfo>?>([]);
 

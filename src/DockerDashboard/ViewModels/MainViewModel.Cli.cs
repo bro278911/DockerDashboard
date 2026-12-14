@@ -47,8 +47,10 @@ public partial class MainViewModel
 
         var needsDocker = command.Kind is CliCommandKind.Up or CliCommandKind.Down
             or CliCommandKind.ServiceStart or CliCommandKind.ServiceStop or CliCommandKind.ServiceRestart
-            or CliCommandKind.ServiceRebuild or CliCommandKind.ServiceApply;
-        if (needsDocker && !IsDockerAvailable)
+            or CliCommandKind.ServiceRebuild or CliCommandKind.ServiceApply
+            || command is { Kind: CliCommandKind.Env } && command.Flags.Contains("--restart");
+        // 用即時結果判斷：IsDockerAvailable 只在啟動時賦值，GUI 先於 Docker Desktop 啟動時會一直是 false
+        if (needsDocker && !await _dockerCli.IsDockerAvailableAsync())
         {
             ctx.Reject(CliConflict.DockerUnavailable, "Docker 未連線", null,
                 new CliSuggestion(null, "請在畫面上處理"));

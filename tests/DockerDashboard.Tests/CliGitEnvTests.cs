@@ -142,6 +142,18 @@ public class CliGitEnvTests : IDisposable
         Assert.Single(_env._cli.UpCalls);
     }
 
+    [Fact]
+    public async Task Docker未連線時帶restart的env被拒絕且環境不變()
+    {
+        _env._cli.DockerAvailable = false;
+
+        var response = await _env.Run("env alpha Stage --restart");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.Equal(ProjectEnvironment.Development, _env._alpha.SelectedEnvironment);
+        Assert.Empty(_env._cli.UpCalls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
