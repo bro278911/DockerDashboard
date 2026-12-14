@@ -573,6 +573,27 @@ public partial class MainViewModel : ObservableObject, IDisposable
         return true;
     }
 
+    // 批次／多步驟流程的最外層持有者：確認框、設定存取、Port 衝突詢問期間也要鎖住，不能讓別的操作插隊。
+    // 取得後 IsOperating 全程維持 true（直到 EndHeldOperation），內層步驟靠 heldCts 參數知道鎖已被持有，
+    // 不自行查忙碌、搶鎖或放鎖。回傳 null = 已有操作進行中（已回報拒絕）
+    private CancellationTokenSource? BeginHeldOperation()
+    {
+        if (!TryBeginOperation()) return null;
+        IsOperating = true;
+        IsCancelling = false;
+        return _operationCts;
+    }
+
+    // 最外層持有者必須在 finally 呼叫；IsOperating 轉 false 會觸發排隊中的熱重載補跑
+    private void EndHeldOperation(CancellationTokenSource held)
+    {
+        if (ReferenceEquals(_operationCts, held))
+            _operationCts = null;
+        held.Dispose();
+        IsCancelling = false;
+        IsOperating = false;
+    }
+
     [RelayCommand]
     private void CancelOperation()
     {

@@ -86,14 +86,19 @@ public partial class MainViewModel
         string statusMessage,
         string headerLog,
         string successMessage,
-        string failMessageFormat)
+        string failMessageFormat,
+        CancellationTokenSource? heldCts = null)
     {
-        if (!TryBeginOperation()) return;
-        var cts = _operationCts!;
+        // heldCts 非 null：外層已持有鎖並負責放鎖，這裡不查忙碌、不搶、不放，IsOperating 也不動
+        if (heldCts == null)
+        {
+            if (!TryBeginOperation()) return;
+            IsOperating = true;
+            IsCancelling = false;
+        }
+        var cts = heldCts ?? _operationCts!;
         var ct = cts.Token;
 
-        IsOperating = true;
-        IsCancelling = false;
         StatusMessage = statusMessage;
         BackendLog.Clear();
         AppendLog($"[{DateTime.Now:HH:mm:ss}] {headerLog}");
@@ -148,12 +153,18 @@ public partial class MainViewModel
         {
             refreshScope?.Dispose();
             wasCancelled = cts.IsCancellationRequested;
-            if (ReferenceEquals(_operationCts, cts))
-                _operationCts = null;
-            cts.Dispose();
+            if (heldCts == null)
+            {
+                if (ReferenceEquals(_operationCts, cts))
+                    _operationCts = null;
+                cts.Dispose();
+            }
             await _monitor.ForceRefreshAsync();
-            IsCancelling = false;
-            IsOperating = false;
+            if (heldCts == null)
+            {
+                IsCancelling = false;
+                IsOperating = false;
+            }
         }
 
         if (wasCancelled)
@@ -255,23 +266,26 @@ public partial class MainViewModel
             return;
         }
 
-        // 確認會先清掉 Fast Dev 旗標與 override，所以忙碌要在確認之前擋下
-        if (IsBusy)
+        // 確認會先清掉 Fast Dev 旗標與 override：先取得操作鎖再確認，確認與清旗標期間才不會被插隊
+        var held = BeginHeldOperation();
+        if (held == null) return;
+        try
         {
-            RejectBusyForCli();
-            StatusMessage = "⚠ 已有操作進行中，請稍候";
-            return;
+            if (!await ConfirmBatchOverridesFastDevAsync(AllServices())) return;
+
+            await RunComposeBatchAsync(
+                Projects.SelectMany(p => p.ComposeFiles).ToList(),
+                (dir, ct) => _dockerCli.ComposeDownWithLogAsync(dir, AppendLog, ct),
+                "正在並行停止所有服務...",
+                "■ 全部停止（並行）",
+                "✅ 全部停止完成",
+                "⚠ {0} 個服務停止失敗",
+                held);
         }
-
-        if (!await ConfirmBatchOverridesFastDevAsync(AllServices())) return;
-
-        await RunComposeBatchAsync(
-            Projects.SelectMany(p => p.ComposeFiles).ToList(),
-            (dir, ct) => _dockerCli.ComposeDownWithLogAsync(dir, AppendLog, ct),
-            "正在並行停止所有服務...",
-            "■ 全部停止（並行）",
-            "✅ 全部停止完成",
-            "⚠ {0} 個服務停止失敗");
+        finally
+        {
+            EndHeldOperation(held);
+        }
     }
 
     [RelayCommand]
@@ -285,22 +299,25 @@ public partial class MainViewModel
     private async Task ProjectDownAsync(DockerProject? project)
     {
         if (project == null) return;
-        if (IsBusy)
+        var held = BeginHeldOperation();
+        if (held == null) return;
+        try
         {
-            RejectBusyForCli();
-            StatusMessage = "⚠ 已有操作進行中，請稍候";
-            return;
+            if (!await ConfirmBatchOverridesFastDevAsync(ProjectServices(project))) return;
+
+            await RunComposeBatchAsync(
+                project.ComposeFiles.ToList(),
+                (dir, ct) => _dockerCli.ComposeDownWithLogAsync(dir, AppendLog, ct),
+                $"正在停止 {project.Name}...",
+                $"■ 停止 {project.Name}",
+                $"✅ {project.Name} 已停止",
+                "⚠ {0} 個服務停止失敗",
+                held);
         }
-
-        if (!await ConfirmBatchOverridesFastDevAsync(ProjectServices(project))) return;
-
-        await RunComposeBatchAsync(
-            project.ComposeFiles.ToList(),
-            (dir, ct) => _dockerCli.ComposeDownWithLogAsync(dir, AppendLog, ct),
-            $"正在停止 {project.Name}...",
-            $"■ 停止 {project.Name}",
-            $"✅ {project.Name} 已停止",
-            "⚠ {0} 個服務停止失敗");
+        finally
+        {
+            EndHeldOperation(held);
+        }
     }
 
     [RelayCommand]
@@ -1421,6 +1438,12 @@ public partial class MainViewModel
     private static List<DockerService> ProjectServices(DockerProject project) =>
         project.ComposeFiles.SelectMany(c => c.Services).ToList();
 
+    internal Func<string, bool> ConfirmBatchOverridesFastDev { get; set; } = names =>
+        System.Windows.MessageBox.Show(
+            $"下列服務正在 Fast Dev：\n{names}\n\n批次操作會用原本 image 重建、踩掉 Fast Dev（狀態會自動關閉）。要繼續嗎？",
+            "Fast Dev 提醒", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
+        == System.Windows.MessageBoxResult.Yes;
+
     // 批次操作會用原 image 重建、踩掉 Fast Dev 容器；先提醒並把範圍內狀態清乾淨避免顯示與實際不一致
     private async Task<bool> ConfirmBatchOverridesFastDevAsync(IReadOnlyList<DockerService> scope)
     {
@@ -1432,10 +1455,7 @@ public partial class MainViewModel
             CliConflict.BatchOverridesFastDev,
             $"下列服務正在 Fast Dev，批次停止會踩掉 Fast Dev：{names}",
             "--exit-fastdev",
-            () => System.Windows.MessageBox.Show(
-                $"下列服務正在 Fast Dev：\n{names}\n\n批次操作會用原本 image 重建、踩掉 Fast Dev（狀態會自動關閉）。要繼續嗎？",
-                "Fast Dev 提醒", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
-            == System.Windows.MessageBoxResult.Yes,
+            () => ConfirmBatchOverridesFastDev(names),
             new CliSuggestion(null, "改對個別服務下指令"));
         if (!confirmed) return false;
 

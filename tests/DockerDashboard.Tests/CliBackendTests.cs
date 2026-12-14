@@ -12,8 +12,8 @@ public class CliBackendTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "clibackend-" + Guid.NewGuid().ToString("N"));
     private readonly FastDevReloadService _reload = new();
-    private readonly string _dirA;
-    private readonly string _dirB;
+    internal readonly string _dirA;
+    internal readonly string _dirB;
     internal readonly FakeCli _cli = new();
     internal readonly FakeGit _git = new();
     internal readonly FakeHostBuild _build = new();
@@ -21,10 +21,10 @@ public class CliBackendTests : IDisposable
     private readonly SettingsService _settings;
     internal readonly MainViewModel _vm;
     internal readonly DockerProject _alpha;
-    private readonly DockerProject _beta;
+    internal readonly DockerProject _beta;
     internal readonly DockerService _api;
     internal readonly DockerService _orders;
-    private readonly DockerService _web;
+    internal readonly DockerService _web;
 
     public CliBackendTests()
     {
@@ -405,12 +405,14 @@ public class CliBackendTests : IDisposable
     internal sealed class FakeHostBuild : HostBuildService
     {
         public TaskCompletionSource? Gate { get; set; }
+        public Action? OnBuild { get; set; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public override async Task<(int ExitCode, string Output)> BuildAsync(
             string? solutionPath, IReadOnlyList<string> serviceProjectFullPaths,
             Action<string> onOutput, CancellationToken ct)
         {
+            OnBuild?.Invoke();
             Entered.TrySetResult();
             if (Gate != null) await Gate.Task.WaitAsync(ct);
             return (0, string.Empty);
@@ -497,9 +499,12 @@ public class CliBackendTests : IDisposable
         public ProcessStream StartComposeLogStream(string workingDirectory, string serviceName) => throw new NotSupportedException();
         public ProcessStream StartComposeWatch(string workingDirectory, IEnumerable<string> serviceNames) => throw new NotSupportedException();
 
+        public Exception? DownException { get; set; }
+
         public Task<(int ExitCode, string Output)> ComposeDownWithLogAsync(string workingDirectory, Action<string> onOutput, CancellationToken ct = default)
         {
             lock (DownCalls) DownCalls.Add(workingDirectory);
+            if (DownException != null) throw DownException;
             return Task.FromResult((0, string.Empty));
         }
 

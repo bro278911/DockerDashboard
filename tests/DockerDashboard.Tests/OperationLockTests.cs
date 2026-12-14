@@ -1,0 +1,182 @@
+using DockerDashboard.Cli;
+using DockerDashboard.Models;
+using DockerDashboard.Services;
+using DockerDashboard.ViewModels;
+
+namespace DockerDashboard.Tests;
+
+// 批次／多步驟流程由最外層持有操作鎖：確認框、設定存取、Port 衝突詢問期間不得被其他操作插隊，
+// 且每個出口（拒絕、取消、例外）結束後鎖都要放掉
+public class OperationLockTests : IDisposable
+{
+    private readonly CliBackendTests _env = new();
+
+    public void Dispose() => _env.Dispose();
+
+    private MainViewModel Vm => _env._vm;
+
+    private bool Idle => Vm._operationCts == null && !Vm.IsOperating;
+
+    // 在「確認框顯示期間」插入第二個操作（以 gate 卡住它，被放行才會佔住鎖）
+    private Task StartIntruderStop(DockerService service)
+    {
+        _env._cli.StopGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        return Vm.StopServiceCommand.ExecuteAsync(service);
+    }
+
+    private async Task ReleaseIntruderAsync(Task? intruder)
+    {
+        _env._cli.StopGate?.TrySetResult();
+        if (intruder != null) await intruder.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task 停止的Fast_Dev確認期間插入的操作被拒絕_停止照常執行()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        Task? intruder = null;
+        Vm.ConfirmBatchOverridesFastDev = _ =>
+        {
+            intruder = StartIntruderStop(_env._web);
+            return true;
+        };
+
+        try
+        {
+            await Vm.AllDownCommand.ExecuteAsync(null);
+
+            Assert.Equal(2, _env._cli.DownCalls.Count);
+            Assert.Empty(_env._cli.StopCalls);
+            Assert.False(_env._api.IsFastDev);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 專案停止的Fast_Dev確認期間插入的操作被拒絕()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        Task? intruder = null;
+        Vm.ConfirmBatchOverridesFastDev = _ =>
+        {
+            intruder = StartIntruderStop(_env._web);
+            return true;
+        };
+
+        try
+        {
+            await Vm.ProjectDownCommand.ExecuteAsync(_env._alpha);
+
+            Assert.Equal([_env._dirA], _env._cli.DownCalls);
+            Assert.Empty(_env._cli.StopCalls);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 持鎖期間排隊的熱重載在放鎖後補跑()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        await _env.MakeFastDevAsync(_env._web, "web-cid");
+        // 停止 alpha 的確認期間，beta 的檔案變動觸發熱重載：被鎖擋下排隊，不得被吞掉
+        Vm.ConfirmBatchOverridesFastDev = names =>
+        {
+            _ = Vm.OnFastDevSolutionChangedAsync(_env._dirB);
+            return true;
+        };
+        var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Vm.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(MainViewModel.IsOperating)) return;
+            if (!Vm.IsOperating && _env._build.Entered.Task.IsCompleted) idle.TrySetResult();
+        };
+
+        await Vm.ProjectDownCommand.ExecuteAsync(_env._alpha);
+        await _env._build.Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await idle.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal([_env._dirA], _env._cli.DownCalls);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task Fast_Dev確認被拒絕時放鎖且旗標不動()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        Vm.ConfirmBatchOverridesFastDev = _ => false;
+
+        await Vm.AllDownCommand.ExecuteAsync(null);
+
+        Assert.Empty(_env._cli.DownCalls);
+        Assert.True(_env._api.IsFastDev);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task CLI停止被Fast_Dev拒絕時放鎖()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+
+        var response = await _env.Run("down alpha");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task Fast_Dev確認丟例外時放鎖()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        Vm.ConfirmBatchOverridesFastDev = _ => throw new InvalidOperationException("boom");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Vm.AllDownCommand.ExecuteAsync(null));
+
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task compose停止丟例外時放鎖()
+    {
+        _env._cli.DownException = new InvalidOperationException("boom");
+
+        await Vm.AllDownCommand.ExecuteAsync(null);
+
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task Port衝突被拒絕時放鎖()
+    {
+        _env._api.Ports = "8080:80";
+        _env._web.Ports = "8080:80";
+        _env._web.Status = ContainerStatus.Running;
+
+        var response = await _env.Run("up alpha");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.Empty(_env._cli.UpCalls);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 多目錄啟動被取消時停止後續目錄並放鎖()
+    {
+        _env._cli.UpGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = _env.Run("up --all");
+        await _env._cli.UpEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(CliExitCode.Ok, (await _env.Run("cancel")).ExitCode);
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Single(_env._cli.UpCalls);
+        Assert.True(Idle);
+    }
+}
