@@ -101,8 +101,9 @@ public sealed class CliServer : IDisposable
         {
             _ = ListenAsync(CreateInstance());
         }
-        catch (ObjectDisposedException)
+        catch (Exception ex) when (ex is ObjectDisposedException or IOException)
         {
+            // 補實例失敗（伺服器關閉或建立管道出錯）：釋放已接受的連線，讓等待中的用戶端看到斷線
             Release(pipe);
             return;
         }
@@ -139,7 +140,8 @@ public sealed class CliServer : IDisposable
         try
         {
             using var doc = JsonDocument.Parse(requestLine);
-            if (!doc.RootElement.TryGetProperty("args", out var argsElement)
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("args", out var argsElement)
                 || argsElement.ValueKind != JsonValueKind.Array
                 || argsElement.EnumerateArray().Any(a => a.ValueKind != JsonValueKind.String))
                 return (CliPipe.UsageExitCode, "請求缺少 args 字串陣列");

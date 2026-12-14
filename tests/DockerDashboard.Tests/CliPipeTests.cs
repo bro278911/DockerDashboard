@@ -172,4 +172,31 @@ public class CliPipeTests
         using var doc = JsonDocument.Parse(reply!);
         Assert.Equal(CliExitCode.Usage, doc.RootElement.GetProperty("exitCode").GetInt32());
     }
+
+    [Theory]
+    [InlineData("[]")]
+    [InlineData("123")]
+    [InlineData("\"x\"")]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("{\"args\":\"up\"}")]
+    [InlineData("{\"args\":[1]}")]
+    public async Task 合法JSON但不是帶args字串陣列的物件時回64(string request)
+    {
+        var name = NewName();
+        using var server = StartServer(name, _ => Task.FromResult((0, "不該被呼叫")));
+
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await client.ConnectAsync((int)HangGuard.TotalMilliseconds);
+        var utf8 = new UTF8Encoding(false);
+        await using var writer = new StreamWriter(client, utf8, leaveOpen: true) { AutoFlush = true };
+        using var reader = new StreamReader(client, utf8, leaveOpen: true);
+        await writer.WriteLineAsync(request);
+        var reply = await reader.ReadLineAsync().WaitAsync(HangGuard);
+
+        Assert.NotNull(reply);
+        using var doc = JsonDocument.Parse(reply);
+        Assert.Equal(CliExitCode.Usage, doc.RootElement.GetProperty("exitCode").GetInt32());
+    }
 }
