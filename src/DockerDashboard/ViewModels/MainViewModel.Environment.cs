@@ -170,6 +170,8 @@ public partial class MainViewModel
             _lastOperationCancelled = false;
             foreach (var group in running.GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
             {
+                // 開始前就已取消（例如 Port 衝突停止期間）不再進入下一個目錄
+                if (held.IsCancellationRequested) break;
                 await StartServicesAsync(group.Key, group.ToList(), environmentConfirmed: true, heldCts: held);
                 if (_lastOperationCancelled) break;
             }

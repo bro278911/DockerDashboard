@@ -250,6 +250,8 @@ public partial class MainViewModel
             _lastOperationCancelled = false;
             foreach (var (directory, scope) in groups)
             {
+                // 開始前就已取消（例如 Port 衝突停止期間）不再進入下一個目錄
+                if (held.IsCancellationRequested) break;
                 await StartServicesAsync(directory, scope, environmentConfirmed: true, heldCts: held);
                 if (_lastOperationCancelled) break;
             }
@@ -651,6 +653,8 @@ public partial class MainViewModel
                 foreach (var group in services.Where(s => s.IsFastDev)
                              .GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
                 {
+                    // 開始前就已取消（例如 Port 衝突停止期間）不再進入下一個目錄
+                    if (held.IsCancellationRequested) break;
                     await StartServicesAsync(group.Key, group.ToList(), exitFastDev: true, heldCts: held);
                     if (_lastOperationCancelled) break;
                 }
@@ -696,6 +700,8 @@ public partial class MainViewModel
             _lastOperationCancelled = false;
             foreach (var dir in dirs)
             {
+                // 開始前就已取消（例如 Port 衝突停止期間）不再進入下一個目錄
+                if (held.IsCancellationRequested) break;
                 await OnFastDevSolutionChangedAsync(dir, heldCts: held);
                 if (_lastOperationCancelled) break;
             }

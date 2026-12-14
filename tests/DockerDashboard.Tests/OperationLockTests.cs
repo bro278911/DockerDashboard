@@ -278,7 +278,28 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
-    public async Task 多目錄啟動全程持鎖_目錄之間不會被插隊()
+    public async Task 多目錄啟動在Port衝突詢問期間被取消時不進入任何目錄並放鎖()
+    {
+        _env._api.Ports = "8080:80";
+        _env._web.Ports = "8080:80";
+        _env._web.Status = ContainerStatus.Running;
+        Vm.PortConflictResolver = _ =>
+        {
+            Vm.CancelOperationCommand.Execute(null);
+            return Task.FromResult(true);
+        };
+        var builds = 0;
+        _env._build.OnBuild = () => builds++;
+
+        await Vm.ProjectUpCommand.ExecuteAsync(_env._alpha);
+
+        Assert.Equal(0, builds);
+        Assert.Empty(_env._cli.UpCalls);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 多目錄啟動第一個目錄執行中其他操作被拒絕()
     {
         _env._cli.UpGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = _env.Run("up --all");
