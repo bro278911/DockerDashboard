@@ -167,6 +167,23 @@ public class CliConfirmTests : IDisposable
     }
 
     [Fact]
+    public void 拒絕時仍帶出已回報的結果()
+    {
+        var ctx = new CliContext(Cmd(CliCommandKind.Up, ["up", "--all"]));
+        ctx.Report("proj/api", "ok", "已啟動");
+        ctx.Reject(CliConflict.BatchOverridesFastDev, "後面目錄忙碌", null);
+
+        var response = ctx.ToResponse("x");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.Equal("rejected", response.Status);
+        var items = Assert.IsAssignableFrom<IReadOnlyList<CliItemResult>>(response.Data);
+        var item = Assert.Single(items);
+        Assert.Equal("proj/api", item.Target);
+        Assert.Equal("ok", item.Status);
+    }
+
+    [Fact]
     public void 沒有任何回報時視為失敗()
     {
         var response = new CliContext(Cmd(CliCommandKind.Up, ["up", "proj"])).ToResponse("x");

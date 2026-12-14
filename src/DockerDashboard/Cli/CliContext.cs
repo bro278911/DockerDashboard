@@ -56,7 +56,8 @@ public sealed class CliContext(CliCommand command)
                     suggestions.Add(new CliSuggestion(rerun, "帶旗標重下同一指令"));
                 }
                 return new CliResponse(CliExitCode.Rejected, "rejected",
-                    string.Join('\n', _rejects.Select(r => r.Message)), suggestions, null);
+                    string.Join('\n', _rejects.Select(r => r.Message)), suggestions,
+                    _reports.Count > 0 ? _reports.ToList() : null);
             }
 
             if (_reports.Count == 0)
