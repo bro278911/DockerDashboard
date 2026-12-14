@@ -693,16 +693,21 @@ public partial class MainViewModel
     // 單一操作鎖＋進度＋取消＋收尾。work 回傳完成後要顯示的訊息（null = 不覆寫狀態列）。
     // 訊息延後到 ForceRefreshAsync 刷新容器清單「之後」才顯示，避免容器列表還沒轉為執行中就看到「已啟動」。
     // 回傳是否取得了操作鎖
+    // heldCts 非 null：外層已持有鎖並負責放鎖，這裡不查忙碌、不搶、不放，IsOperating 與 IsCancelling 也不動（取消沿用外層的 token）
     // cliTarget 非 null 且為 CLI 來源時，結束時回報一筆結果：取消 = cancelled；例外或訊息以 ⚠ 開頭 = failed；其餘 ok
     private async Task<bool> RunOperationAsync(
-        string startStatus, string startLog, Func<CancellationToken, Task<string?>> work, string? cliTarget = null)
+        string startStatus, string startLog, Func<CancellationToken, Task<string?>> work, string? cliTarget = null,
+        CancellationTokenSource? heldCts = null)
     {
-        if (!TryBeginOperation()) return false;
-        var cts = _operationCts!;
+        if (heldCts == null)
+        {
+            if (!TryBeginOperation()) return false;
+            IsOperating = true;
+            IsCancelling = false;
+        }
+        var cts = heldCts ?? _operationCts!;
         var ct = cts.Token;
 
-        IsOperating = true;
-        IsCancelling = false;
         StatusMessage = startStatus;
         AppendLog($"[{DateTime.Now:HH:mm:ss}] {startLog}");
 
@@ -727,12 +732,18 @@ public partial class MainViewModel
         {
             wasCancelled = cts.IsCancellationRequested;
             _lastOperationCancelled = wasCancelled;
-            if (ReferenceEquals(_operationCts, cts))
-                _operationCts = null;
-            cts.Dispose();
+            if (heldCts == null)
+            {
+                if (ReferenceEquals(_operationCts, cts))
+                    _operationCts = null;
+                cts.Dispose();
+            }
             await _monitor.ForceRefreshAsync();
-            IsCancelling = false;
-            IsOperating = false;
+            if (heldCts == null)
+            {
+                IsCancelling = false;
+                IsOperating = false;
+            }
         }
 
         StatusMessage = wasCancelled ? "⏹ 操作已取消" : resultMessage ?? StatusMessage;
@@ -749,12 +760,13 @@ public partial class MainViewModel
     // - 解析不到 FastDevConfig 的服務（nginx 等非 .NET）照常列入 up，只是不進 Fast Dev；
     // - exitFastDev=true：清掉 scope 內服務的 Fast Dev 旗標後以正式 image 啟動（不 host build）。
     // 回傳是否完整成功（取消、失敗、被其他操作擋下皆為 false）
+    // heldCts 非 null：呼叫端（批次／多目錄流程）已持有操作鎖，這裡不查忙碌、也不搶放鎖
     internal async Task<bool> StartServicesAsync(
         string workingDirectory, IReadOnlyList<DockerService> scope, bool exitFastDev = false,
-        bool environmentConfirmed = false, string? cliTarget = null)
+        bool environmentConfirmed = false, string? cliTarget = null, CancellationTokenSource? heldCts = null)
     {
         if (scope.Count == 0) return true;
-        if (IsBusy)
+        if (heldCts == null && IsBusy)
         {
             RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
@@ -780,7 +792,7 @@ public partial class MainViewModel
             }
         }
 
-        if (!await EnsureNoPortConflictAsync(scope)) return false;
+        if (!await EnsureNoPortConflictAsync(scope, heldCts)) return false;
 
         var success = false;
         var secrets = new List<string>();
@@ -789,6 +801,7 @@ public partial class MainViewModel
             exitFastDev ? "正在以正式 image 啟動..." : "正在啟動...",
             exitFastDev ? $"🔨 以正式 image 啟動 {names}（離開 Fast Dev）" : $"▶ 啟動 {names}",
             cliTarget: cliTarget ?? DirectoryLabel(workingDirectory),
+            heldCts: heldCts,
             work: async ct =>
             {
                 var idsBefore = scope.Distinct().ToDictionary(s => s, s => s.ContainerId);

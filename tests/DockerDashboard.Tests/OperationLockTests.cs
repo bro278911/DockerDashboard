@@ -82,6 +82,61 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
+    public async Task 切到Production的確認期間插入的操作被拒絕()
+    {
+        Vm.ApplyProjectEnvironments(new AppSettings { AllowProductionEnvironment = true });
+        _env._alpha.AvailableEnvironments =
+            [ProjectEnvironment.Development, ProjectEnvironment.Stage, ProjectEnvironment.Production];
+        Task? intruder = null;
+        Vm.ConfirmProductionEnvironment = _ =>
+        {
+            intruder = StartIntruderStop(_env._web);
+            return true;
+        };
+
+        try
+        {
+            await Vm.SelectProjectEnvironmentCommand.ExecuteAsync(
+                _env._alpha.EnvironmentChoices.First(c => c.Name == ProjectEnvironment.Production));
+
+            Assert.Equal(ProjectEnvironment.Production, _env._alpha.SelectedEnvironment);
+            Assert.Empty(_env._cli.StopCalls);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task 切環境的重啟確認期間插入的操作被拒絕_重啟照常執行()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        _env._alpha.AvailableEnvironments = [ProjectEnvironment.Development, ProjectEnvironment.Stage];
+        Task? intruder = null;
+        Vm.ConfirmRestartForEnvironment = _ =>
+        {
+            intruder = StartIntruderStop(_env._web);
+            return true;
+        };
+
+        try
+        {
+            await Vm.SelectProjectEnvironmentCommand.ExecuteAsync(
+                _env._alpha.EnvironmentChoices.First(c => c.Name == ProjectEnvironment.Stage));
+
+            Assert.Single(_env._cli.UpCalls);
+            Assert.Empty(_env._cli.StopCalls);
+        }
+        finally
+        {
+            await ReleaseIntruderAsync(intruder);
+        }
+        Assert.True(Idle);
+    }
+
+    [Fact]
     public async Task 持鎖期間排隊的熱重載在放鎖後補跑()
     {
         await _env.MakeFastDevAsync(_env._api, "api-cid");
@@ -163,6 +218,21 @@ public class OperationLockTests : IDisposable
 
         Assert.Equal(CliExitCode.Rejected, response.ExitCode);
         Assert.Empty(_env._cli.UpCalls);
+        Assert.True(Idle);
+    }
+
+    [Fact]
+    public async Task Production被拒絕時放鎖()
+    {
+        Vm.ApplyProjectEnvironments(new AppSettings { AllowProductionEnvironment = true });
+        _env._alpha.AvailableEnvironments =
+            [ProjectEnvironment.Development, ProjectEnvironment.Stage, ProjectEnvironment.Production];
+        Vm.ConfirmProductionEnvironment = _ => false;
+
+        await Vm.SelectProjectEnvironmentCommand.ExecuteAsync(
+            _env._alpha.EnvironmentChoices.First(c => c.Name == ProjectEnvironment.Production));
+
+        Assert.Equal(ProjectEnvironment.Development, _env._alpha.SelectedEnvironment);
         Assert.True(Idle);
     }
 

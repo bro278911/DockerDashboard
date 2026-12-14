@@ -52,7 +52,8 @@ public partial class MainViewModel
     }
 
     // 檢查 scope 要綁的 host port 是否跟其他執行中服務衝突，衝突時詢問使用者要不要停止衝突服務後繼續
-    private async Task<bool> EnsureNoPortConflictAsync(IReadOnlyList<DockerService> scope)
+    // heldCts 非 null：呼叫端已持有操作鎖，停止衝突服務時不另外搶鎖
+    private async Task<bool> EnsureNoPortConflictAsync(IReadOnlyList<DockerService> scope, CancellationTokenSource? heldCts = null)
     {
         var scopeSet = new HashSet<DockerService>(scope);
         var desired = scope.SelectMany(s => ParseComposeHostPorts(s.Ports).Select(p => (Port: p, Wanted: s))).ToList();
@@ -71,7 +72,7 @@ public partial class MainViewModel
 
         return PortConflictResolver != null
             ? await PortConflictResolver(conflicts)
-            : await ConfirmAndStopPortConflictsAsync(conflicts);
+            : await ConfirmAndStopPortConflictsAsync(conflicts, heldCts);
     }
 
     // 測試用接縫：取代跳 MessageBox 的衝突確認流程
@@ -82,7 +83,8 @@ public partial class MainViewModel
         System.Windows.MessageBox.Show(message, "Port 衝突", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
         == System.Windows.MessageBoxResult.Yes;
 
-    private async Task<bool> ConfirmAndStopPortConflictsAsync(List<(int Port, DockerService Wanted, DockerService Running)> conflicts)
+    private async Task<bool> ConfirmAndStopPortConflictsAsync(
+        List<(int Port, DockerService Wanted, DockerService Running)> conflicts, CancellationTokenSource? heldCts)
     {
         var lines = conflicts
             .Select(c => $"Port {c.Port}：{OwnerLabel(c.Running)} 佔用（{c.Wanted.Name} 需要）")
@@ -99,10 +101,15 @@ public partial class MainViewModel
             return false;
 
         // 停止衝突服務的 await 期間 UI 未被鎖住，須佔用 _operationCts 防止使用者疊加第二個操作；
-        // 結束後釋放，讓呼叫端後續的 TryBeginOperation 能接手（同為 UI 執行緒接續，中間不會被插隊）
-        if (!TryBeginOperation()) return false;
-        var cts = _operationCts!;
-        IsOperating = true;
+        // 結束後釋放，讓呼叫端後續的 TryBeginOperation 能接手（同為 UI 執行緒接續，中間不會被插隊）。
+        // 呼叫端已持有鎖（heldCts）時不另外搶放，由最外層持有者負責
+        CancellationTokenSource? ownCts = null;
+        if (heldCts == null)
+        {
+            if (!TryBeginOperation()) return false;
+            ownCts = _operationCts;
+            IsOperating = true;
+        }
         try
         {
             var stopped = conflicts.Select(c => c.Running).Distinct().ToList();
@@ -125,10 +132,13 @@ public partial class MainViewModel
         }
         finally
         {
-            if (ReferenceEquals(_operationCts, cts))
-                _operationCts = null;
-            cts.Dispose();
-            IsOperating = false;
+            if (ownCts != null)
+            {
+                if (ReferenceEquals(_operationCts, ownCts))
+                    _operationCts = null;
+                ownCts.Dispose();
+                IsOperating = false;
+            }
         }
     }
 
