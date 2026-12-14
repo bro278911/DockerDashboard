@@ -1,0 +1,162 @@
+using System.IO;
+using System.IO.Pipes;
+using System.Text.Json;
+
+namespace DockerDashboard.Cli;
+
+/// <summary>
+/// 在 named pipe 上接 dd.exe 的請求。一連線一請求；不認得 WPF，只呼叫 handler。
+/// </summary>
+public sealed class CliServer : IDisposable
+{
+    private readonly string _pipeName;
+    private readonly Func<string[], Task<(int ExitCode, string Output)>> _handler;
+    private readonly Action<string> _logWarning;
+    private readonly CancellationTokenSource _cts = new();
+    private readonly object _lock = new();
+    private readonly HashSet<NamedPipeServerStream> _pipes = [];
+    private bool _disposed;
+
+    public CliServer(string pipeName, Func<string[], Task<(int ExitCode, string Output)>> handler, Action<string> logWarning)
+    {
+        _pipeName = pipeName;
+        _handler = handler;
+        _logWarning = logWarning;
+    }
+
+    /// <summary>pipe 已被另一個實例佔用時回 false 並記一行警告。</summary>
+    public bool Start()
+    {
+        NamedPipeServerStream first;
+        try
+        {
+            // FirstPipeInstance：同名 pipe 已存在就拋例外，否則兩個 GUI 會搶同一個 pipe 的請求
+            first = CreateInstance(PipeOptions.FirstPipeInstance);
+        }
+        catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
+        {
+            _logWarning($"[{DateTime.Now:HH:mm:ss}] CLI 通道已被另一個 Docker Dashboard 佔用，此實例不提供 dd 指令");
+            return false;
+        }
+
+        _ = ListenAsync(first);
+        return true;
+    }
+
+    public void Dispose()
+    {
+        NamedPipeServerStream[] open;
+        lock (_lock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            open = [.. _pipes];
+            _pipes.Clear();
+        }
+
+        _cts.Cancel();
+        // 關掉仍在等 handler 的連線，用戶端會讀到斷線而回 NotRunning；不等 handler 結束
+        foreach (var pipe in open) pipe.Dispose();
+        _cts.Dispose();
+    }
+
+    private NamedPipeServerStream CreateInstance(PipeOptions extra = PipeOptions.None)
+    {
+        var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut,
+            NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | extra);
+        lock (_lock)
+        {
+            if (!_disposed)
+            {
+                _pipes.Add(pipe);
+                return pipe;
+            }
+        }
+
+        pipe.Dispose();
+        throw new ObjectDisposedException(nameof(CliServer));
+    }
+
+    private void Release(NamedPipeServerStream pipe)
+    {
+        lock (_lock) _pipes.Remove(pipe);
+        pipe.Dispose();
+    }
+
+    private async Task ListenAsync(NamedPipeServerStream pipe)
+    {
+        try
+        {
+            await pipe.WaitForConnectionAsync(_cts.Token);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or IOException)
+        {
+            Release(pipe);
+            return;
+        }
+
+        // 先補一個等待中的實例，才能在服務這個連線時繼續接新連線
+        try
+        {
+            _ = ListenAsync(CreateInstance());
+        }
+        catch (ObjectDisposedException)
+        {
+            Release(pipe);
+            return;
+        }
+
+        await ServeAsync(pipe);
+    }
+
+    private async Task ServeAsync(NamedPipeServerStream pipe)
+    {
+        try
+        {
+            using var reader = new StreamReader(pipe, CliPipe.Utf8, leaveOpen: true);
+            await using var writer = new StreamWriter(pipe, CliPipe.Utf8, leaveOpen: true) { AutoFlush = true };
+
+            var line = await reader.ReadLineAsync();
+            if (line is null) return;
+
+            var (exitCode, output) = await HandleAsync(line);
+            await writer.WriteLineAsync(JsonSerializer.Serialize(new { exitCode, output }));
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            // 用戶端已先斷線（例如使用者在 dd 等待時按 Ctrl+C）或伺服器正在關閉，屬正常情境，繼續監聽
+        }
+        finally
+        {
+            Release(pipe);
+        }
+    }
+
+    private async Task<(int ExitCode, string Output)> HandleAsync(string requestLine)
+    {
+        string[] args;
+        try
+        {
+            using var doc = JsonDocument.Parse(requestLine);
+            if (!doc.RootElement.TryGetProperty("args", out var argsElement)
+                || argsElement.ValueKind != JsonValueKind.Array
+                || argsElement.EnumerateArray().Any(a => a.ValueKind != JsonValueKind.String))
+                return (CliPipe.UsageExitCode, "請求缺少 args 字串陣列");
+            args = [.. argsElement.EnumerateArray().Select(a => a.GetString()!)];
+        }
+        catch (JsonException)
+        {
+            return (CliPipe.UsageExitCode, "請求不是合法的 JSON");
+        }
+
+        try
+        {
+            return await _handler(args);
+        }
+        catch (Exception ex)
+        {
+            return (1, ex.Message);
+        }
+    }
+}
