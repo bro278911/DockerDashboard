@@ -271,12 +271,13 @@ public partial class MainViewModel
             return;
         }
 
-        // 確認會先清掉 Fast Dev 旗標與 override：先取得操作鎖再確認，確認與清旗標期間才不會被插隊
+        // 先取得操作鎖再確認，確認、停止到清 Fast Dev 旗標的整段期間都不會被插隊
         var held = BeginHeldOperation();
         if (held == null) return;
         try
         {
-            if (!await ConfirmBatchOverridesFastDevAsync(AllServices())) return;
+            var fastDev = ConfirmBatchFastDevScope(AllServices());
+            if (fastDev == null) return;
 
             await RunComposeBatchAsync(
                 Projects.SelectMany(p => p.ComposeFiles).ToList(),
@@ -286,6 +287,7 @@ public partial class MainViewModel
                 "✅ 全部停止完成",
                 "⚠ {0} 個服務停止失敗",
                 held);
+            await ClearBatchFastDevAsync(fastDev, held);
         }
         finally
         {
@@ -308,7 +310,8 @@ public partial class MainViewModel
         if (held == null) return;
         try
         {
-            if (!await ConfirmBatchOverridesFastDevAsync(ProjectServices(project))) return;
+            var fastDev = ConfirmBatchFastDevScope(ProjectServices(project));
+            if (fastDev == null) return;
 
             await RunComposeBatchAsync(
                 project.ComposeFiles.ToList(),
@@ -318,6 +321,7 @@ public partial class MainViewModel
                 $"✅ {project.Name} 已停止",
                 "⚠ {0} 個服務停止失敗",
                 held);
+            await ClearBatchFastDevAsync(fastDev, held);
         }
         finally
         {
@@ -1491,11 +1495,11 @@ public partial class MainViewModel
             "Fast Dev 提醒", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
         == System.Windows.MessageBoxResult.Yes;
 
-    // 批次操作會用原 image 重建、踩掉 Fast Dev 容器；先提醒並把範圍內狀態清乾淨避免顯示與實際不一致
-    private async Task<bool> ConfirmBatchOverridesFastDevAsync(IReadOnlyList<DockerService> scope)
+    // 批次停止會踩掉 Fast Dev 容器：先提醒，回傳要在停止後清掉狀態的服務（null = 不繼續）
+    private List<DockerService>? ConfirmBatchFastDevScope(IReadOnlyList<DockerService> scope)
     {
         var fastDevServices = scope.Where(s => s.IsFastDev).ToList();
-        if (fastDevServices.Count == 0) return true;
+        if (fastDevServices.Count == 0) return fastDevServices;
 
         var names = string.Join(", ", fastDevServices.Select(s => s.Name));
         var confirmed = ConfirmOrReject(
@@ -1504,7 +1508,13 @@ public partial class MainViewModel
             "--exit-fastdev",
             () => ConfirmBatchOverridesFastDev(names),
             new CliSuggestion(null, "改對個別服務下指令"));
-        if (!confirmed) return false;
+        return confirmed ? fastDevServices : null;
+    }
+
+    // 停止執行過才清 Fast Dev 狀態：確認後、停止前被取消時容器仍是 Fast Dev，清掉會讓顯示與實際不一致
+    private async Task ClearBatchFastDevAsync(List<DockerService> fastDevServices, CancellationTokenSource held)
+    {
+        if (fastDevServices.Count == 0 || held.IsCancellationRequested) return;
 
         var settings = await _settingsService.LoadAsync();
         foreach (var service in fastDevServices)
@@ -1521,7 +1531,6 @@ public partial class MainViewModel
             FastDevOverrideStore.Delete(dir);
             _fastDevReload.Unwatch(dir);
         }
-        return true;
     }
 
     internal static void PersistFastDev(AppSettings settings, string serviceKey, FastDevConfig? config, bool enabled)

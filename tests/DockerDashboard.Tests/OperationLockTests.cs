@@ -57,6 +57,23 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
+    public async Task 停止確認後被取消時Fast_Dev狀態不清掉()
+    {
+        await _env.MakeFastDevAsync(_env._api, "api-cid");
+        Vm.ConfirmBatchOverridesFastDev = _ =>
+        {
+            Vm.CancelOperationCommand.Execute(null);
+            return true;
+        };
+
+        await Vm.AllDownCommand.ExecuteAsync(null);
+
+        Assert.True(_env._api.IsFastDev);
+        Assert.Empty(_env._cli.DownCalls);
+        Assert.True(Idle);
+    }
+
+    [Fact]
     public async Task 專案停止的Fast_Dev確認期間插入的操作被拒絕()
     {
         await _env.MakeFastDevAsync(_env._api, "api-cid");
