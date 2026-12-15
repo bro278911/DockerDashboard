@@ -8,7 +8,8 @@ public static class CliExitCode
 public enum CliCommandKind
 {
     Status, Up, Down, ServiceStart, ServiceStop, ServiceRestart, ServiceRebuild, ServiceApply,
-    Pull, Branch, Env, FrontendStart, FrontendStop, FrontendPull, FrontendBranch, Cancel, Help
+    Pull, Branch, Env, FrontendStart, FrontendStop, FrontendPull, FrontendBranch, Cancel, Help,
+    LeaseTake, LeaseRelease, LeaseStatus, Import, FrontendImport, Remove, FrontendRemove
 }
 
 public sealed record CliCommand(
