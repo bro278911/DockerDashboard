@@ -141,6 +141,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _fastDevReload.OnSolutionChanged = dir => RunOnUiThreadAsync(() => OnFastDevSolutionChangedAsync(dir));
         _frontendProcesses.OutputReceived += OnFrontendOutput;
         _frontendProcesses.StateChanged += OnFrontendStateChanged;
+        _cliLease.Changed += OnCliLeaseChanged;
     }
 
     public void SetNotifyIcon(Forms.NotifyIcon? icon)
@@ -615,6 +616,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _frontendProcesses.OutputReceived -= OnFrontendOutput;
         _frontendProcesses.StateChanged -= OnFrontendStateChanged;
         _frontendProcesses.StopAll();
+        _cliLease.Changed -= OnCliLeaseChanged;
         _monitor.ContainersUpdated -= OnContainersUpdated;
         _monitor.ContainerCrashed -= OnContainerCrashed;
         _monitor.Dispose();

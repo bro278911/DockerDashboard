@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Application = System.Windows.Application;
 using System.Windows.Interop;
 using DockerDashboard.Cli;
@@ -12,6 +14,46 @@ namespace DockerDashboard.ViewModels;
 // CLI 來源的確認點改道：GUI 照舊跳框，CLI 記拒絕與建議、不跳框
 public partial class MainViewModel
 {
+    // 主視窗的 CLI 佔用標籤；無持有者為 null（XAML 整塊隱藏）
+    [ObservableProperty]
+    private string? _cliLeaseLabel;
+
+    // Changed 可能來自任何執行緒且不帶狀態：重讀快照並切回 UI 執行緒；沒有 Dispatcher（測試）就同步更新
+    private void OnCliLeaseChanged()
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.CheckAccess()) RefreshCliLeaseLabel();
+        else dispatcher.InvokeAsync(RefreshCliLeaseLabel);
+    }
+
+    private void RefreshCliLeaseLabel()
+    {
+        var snapshot = _cliLease.Snapshot();
+        if (snapshot.Holder is not { } holder)
+        {
+            CliLeaseLabel = null;
+            return;
+        }
+
+        var label = $"CLI 佔用：{holder.Owner}（到 {holder.ExpiresAt.ToLocalTime():HH:mm}）";
+        CliLeaseLabel = snapshot.Queue.Count > 0 ? $"{label}，排隊 {snapshot.Queue.Count}" : label;
+    }
+
+    // GUI 專屬確認（CLI 打不到），不經 ConfirmOrReject
+    internal Func<string, bool> ConfirmForceReleaseCliLease { get; set; } = message =>
+        System.Windows.MessageBox.Show(message, "強制解除 CLI 佔用",
+            System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
+        == System.Windows.MessageBoxResult.Yes;
+
+    [RelayCommand]
+    private void ForceReleaseCliLease()
+    {
+        var holder = _cliLease.Snapshot().Holder;
+        if (holder == null) return;
+        if (!ConfirmForceReleaseCliLease($"要強制解除「{holder.Owner}」的 CLI 佔用嗎？對方的後續寫入指令會被拒絕。")) return;
+        _cliLease.ForceRelease();
+    }
+
     // GUI 來源：執行 askGui；CLI 來源：帶 requiredFlag 即放行，否則記拒絕並回 false
     internal bool ConfirmOrReject(CliConflict conflict, string message, string? requiredFlag,
         Func<bool> askGui, params CliSuggestion[] fixes)
