@@ -20,3 +20,7 @@ jobs:
       # dotnet test 會一併建置 app 專案參考，毋須獨立 build step
       - name: Test
         run: dotnet test tests/DockerDashboard.Tests -v minimal
+
+      # 測試專案不參考 CLI 專案，不另外建置就沒人編它
+      - name: Build CLI
+        run: dotnet build src/DockerDashboard.Cli -c Release

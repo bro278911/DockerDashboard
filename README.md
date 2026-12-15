@@ -78,6 +78,68 @@ dotnet publish -c Release -r win-x64 --self-contained false -o ../../publish
 | 清除未使用 Volume | `docker volume prune -f` | 中（注意資料遺失）|
 | 完整系統清除 | `docker system prune -af --volumes` | 高 |
 
+## CLI
+
+`dd.exe` 讓你在命令列操作「已開啟」的 Docker Dashboard（後端服務與前端專案皆可）。指令實際在 GUI 內執行，畫面、狀態列與日誌會同步反映；`dd.exe` 本身只負責送出參數、印出結果並以對應的 exit code 結束。
+
+與 GUI 會跳確認框的情況不同，CLI 遇到衝突不會跳框，而是拒絕（exit code 2）並列出原因與建議指令。
+
+### 指令
+
+| 指令 | 說明 |
+|------|------|
+| `dd status` | 顯示專案、服務、前端與進行中的操作 |
+| `dd up <專案>` / `dd up --all` | 啟動專案（或全部） |
+| `dd down <專案>` / `dd down --all` | 停止專案（或全部） |
+| `dd service start\|stop\|restart\|rebuild\|apply <服務>` | 操作單一服務，服務寫法為 `<專案>/<服務>` |
+| `dd pull <專案>` | Pull 後端專案 |
+| `dd branch <專案> <分支>` | 切換後端專案分支 |
+| `dd env <專案> <環境>` | 切換專案環境（Development／Stage） |
+| `dd frontend start <前端>` | 啟動前端 dev server |
+| `dd frontend stop <前端>` | 停止前端 dev server |
+| `dd frontend pull <前端>` | Pull 前端專案 |
+| `dd frontend branch <前端> <分支>` | 切換前端專案分支 |
+| `dd cancel` | 取消 GUI 進行中的後端操作 |
+| `dd help` | 顯示說明 |
+
+旗標：
+
+| 旗標 | 用途 | 適用指令 |
+|------|------|----------|
+| `--json` | 以 JSON 輸出 | 所有指令 |
+| `--all` | 對全部專案執行 | `up`、`down` |
+| `--stop-conflicts` | 自動停止佔用 Port 的服務 | `up`、`service start／restart／rebuild／apply`、`env` |
+| `--exit-fastdev` | 允許離開 Fast Dev | `down`、`service rebuild` |
+| `--allow-dirty` | 允許有未提交變更時切換分支 | `branch`、`frontend branch` |
+| `--restart` | 切換環境後立即重啟 | `env` |
+| `--replace` | 停掉同組已在跑的前端再啟動 | `frontend start` |
+| `--allow-running` | 允許 dev server 執行中時操作 | `frontend pull`、`frontend branch` |
+
+### exit code
+
+| 碼 | 意義 |
+|----|------|
+| 0 | 成功 |
+| 1 | 已執行但失敗，或被取消 |
+| 2 | 因衝突被拒絕（輸出含原因與建議指令） |
+| 3 | 連不上 Docker Dashboard（未開啟） |
+| 64 | 用法錯誤 |
+
+### PATH 設定
+
+`dd.exe` 隨 Docker Dashboard 一併安裝，位於 `%LOCALAPPDATA%\DockerDashboard\current\`（與 `DockerDashboard.exe` 同一資料夾）。把該資料夾加入使用者的 `PATH` 後，即可在任何 shell 直接執行 `dd`；程式不會自動修改 `PATH`。
+
+> 尚未驗證：首個含 `dd.exe` 的版本實際安裝後，`dd.exe` 是否出現在上述資料夾。
+
+### 限制
+
+- Docker Dashboard 必須已開啟；沒開時 `dd` 回 exit code 3，也不會代為啟動。
+- GUI 卡住或正在關閉時，`dd` 等 5 秒沒被受理就回 exit code 3。
+- `dd` 會等操作跑完才返回。等待中按 Ctrl+C 只中斷 `dd` 的連線，不會取消 GUI 的操作；要取消請用 `dd cancel`。
+- 切到 Production、或以 Production 啟動，只能在畫面上操作，CLI 一律拒絕。
+- 畫面上有對話框（例如設定視窗）開著時，指令會被拒絕，請先關閉對話框。
+- 通道為 named pipe，僅限目前 Windows 使用者。
+
 ## 技術棧
 
 - **框架**：.NET 10 WPF
@@ -96,6 +158,8 @@ src/DockerDashboard/
 ├── Services/        # 業務邏輯（DockerCliService, GitService, ContainerMonitorService...）
 ├── Converters/      # WPF 值轉換器
 └── Assets/          # 圖示資源
+
+src/DockerDashboard.Cli/  # dd.exe（console 前端，只送出參數並印出回應）
 ```
 
 ## 設定

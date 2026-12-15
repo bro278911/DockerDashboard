@@ -72,6 +72,10 @@ jobs:
         if: steps.ver.outputs.skip == 'false'
         run: dotnet publish src/DockerDashboard -c Release -r win-x64 --self-contained false -o publish "-p:Version=${{ steps.ver.outputs.version }}"
 
+      - name: Publish CLI
+        if: steps.ver.outputs.skip == 'false'
+        run: dotnet publish src/DockerDashboard.Cli -c Release -r win-x64 --self-contained false -o publish "-p:Version=${{ steps.ver.outputs.version }}"
+
       # 鎖版與本機/既有 release 同源，防未審核新版供應鏈風險
       - name: 安裝 vpk
         if: steps.ver.outputs.skip == 'false'

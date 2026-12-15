@@ -33,7 +33,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     internal bool _frontendProjectsLoaded;
     internal bool _dotnetSdkChecked;
     internal bool _dotnetSdkAvailable;
-    private CancellationTokenSource? _operationCts;
+    internal CancellationTokenSource? _operationCts;
 
     public ObservableCollection<DockerProject> Projects { get; } = [];
     public LogBuffer BackendLog { get; } = new();
@@ -218,14 +218,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
                 AppendLog($"[{DateTime.Now:HH:mm:ss}] ⚠ {project.Name} 未偵測到服務（docker compose config 可能失敗）");
         }
 
-        _dockerProjectsLoaded = true; // 此後 SaveSettingsAsync 才可覆寫 Docker 專案清單
-
         _monitor.Start(TimeSpan.FromSeconds(settings.PollIntervalSeconds));
         var statusConfirmed = await _monitor.ForceRefreshAsync();
 
         ApplySettings(settings);
         _ = RefreshAvailableEnvironmentsAsync();
         RestoreFastDevStateFromSettings(settings, statusConfirmed);
+        _dockerProjectsLoaded = true; // 環境與 Fast Dev 旗標都還原完才放行 CLI（目前唯一讀取者）
 
         StatusMessage = IsDockerAvailable ? "就緒" : "⚠ Docker 未連線（顯示快取清單，連線恢復後自動更新）";
 
@@ -566,11 +565,33 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (IsBusy)
         {
+            RejectBusyForCli();
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return false;
         }
         _operationCts = new CancellationTokenSource();
         return true;
+    }
+
+    // 批次／多步驟流程的最外層持有者：確認框、設定存取、Port 衝突詢問期間也要鎖住，不能讓別的操作插隊。
+    // 取得後 IsOperating 全程維持 true（直到 EndHeldOperation），內層步驟靠 heldCts 參數知道鎖已被持有，
+    // 不自行查忙碌、搶鎖或放鎖。回傳 null = 已有操作進行中（已回報拒絕）
+    private CancellationTokenSource? BeginHeldOperation()
+    {
+        if (!TryBeginOperation()) return null;
+        IsOperating = true;
+        IsCancelling = false;
+        return _operationCts;
+    }
+
+    // 最外層持有者必須在 finally 呼叫；IsOperating 轉 false 會觸發排隊中的熱重載補跑
+    private void EndHeldOperation(CancellationTokenSource held)
+    {
+        if (ReferenceEquals(_operationCts, held))
+            _operationCts = null;
+        held.Dispose();
+        IsCancelling = false;
+        IsOperating = false;
     }
 
     [RelayCommand]

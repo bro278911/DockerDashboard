@@ -53,12 +53,16 @@ public class GitService : IGitService
 
     public async Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName)
     {
+        // 本地分支名本身就可能含斜線（feat/x），先比對本地清單；
+        // 選遠端分支時本地已有同名分支就直接切過去，不重設（-B 會丟掉未推送的 commit）
+        var local = await GetLocalBranchesAsync(folderPath);
         (int exitCode, string output) result;
-
-        if (branchName.Contains('/'))
+        if (!local.Contains(branchName) && (await GetRemoteBranchesAsync(folderPath)).Contains(branchName))
         {
             var localName = branchName[(branchName.IndexOf('/') + 1)..];
-            result = await RunGitAsync(folderPath, "checkout", "-B", localName, branchName);
+            result = local.Contains(localName)
+                ? await RunGitAsync(folderPath, "checkout", localName)
+                : await RunGitAsync(folderPath, "checkout", "-b", localName, "--track", branchName);
         }
         else
         {

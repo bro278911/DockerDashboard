@@ -98,11 +98,23 @@ MainWindow
 - 批次操作遇取消（`_lastOperationCancelled`）即停止處理後續目錄；可選環境掃描以 `EnvironmentScanVersion` 與 allow 旗標丟棄過期結果。
 - 注意：Stage 首次使用要實測 AuthenticationBackend（未驗證其 Stage 設定能在本機容器啟動）；注入的服務主體需有對應 Blob／Key Vault 權限；本機容器會共用同環境的 Data Protection key ring（可能與雲端實例互相影響）。
 
+### CLI 控制（dd.exe）
+
+`src/DockerDashboard.Cli`（assembly 名 `dd`）是薄的 console 前端，透過 named pipe 控制執行中的 GUI；發布時與主程式同進 `publish/`，隨 Velopack 一起安裝更新（release.yml 與 `scripts/release.ps1` 各有一步 CLI publish，CI 另跑 CLI build，因為測試專案不參考它）。
+
+- **pipe 名稱**：`CliPipe.DefaultName` = `"DockerDashboard.cli.<使用者 SID>.<登入 session ID>"`（同一使用者多個 RDP session 互不干擾），伺服器與用戶端都用 `PipeOptions.CurrentUserOnly`。`CliPipe.cs` 同時編進 `dd.exe`，只能用 BCL，不得引用主專案其他型別。
+- **`dd.exe` 不解析指令**：只把 argv 原樣送出、印出回應、以回應的 exit code 結束；解析（`CliCommandParser`）、目標解析（`CliTargetResolver`）與說明文字（`dd help`）都在 GUI 端，避免兩邊版本不同造成解析不一致。連不上 pipe 一律 exit code 3。伺服器收到合法請求先回一行 `{"accepted":true}` 再呼叫 handler；`dd` 送出後 5 秒內沒收到受理也回 3（GUI 卡住或正在關閉），受理後不限時。
+- **`CliScope`**：以 `AsyncLocal<CliContext?>` 標記「這條呼叫鏈來自 CLI」，GUI 來源為 null；不用 `MainViewModel` 上的欄位，因為前端指令不經後端忙碌鎖，GUI 與 CLI 的操作可以交錯。`CliContext` 收集該次指令的拒絕、逐項結果與建議，最後轉成 `CliResponse`。要讓後續工作以 GUI 來源執行用 `CliScope.Suppress()`。
+- **慣例：新增會跳框的確認點必須經 `MainViewModel.ConfirmOrReject(conflict, message, requiredFlag, askGui, fixes)`**。GUI 來源執行 `askGui`（照舊跳框）；CLI 來源帶 `requiredFlag` 即放行，否則記下拒絕與建議、回 false，不跳框。直接呼叫 `MessageBox.Show` 而不經它，CLI 路徑經過時 GUI 會卡在對話框等人按。
+- exit code 見 `CliExitCode`：0 成功、1 失敗或被取消、2 因衝突被拒絕、3 連不上 GUI、64 用法錯誤。
+- 主視窗被模態對話框擋住時（`IsModalDialogOpen`）除 `help` 外的 CLI 指令（含 `status`）直接拒絕。
+
 ## 重要慣例
 
 - 停止類批次操作（AllDown/ProjectDown）與 PullAll 使用 `Task.WhenAll` 並行執行
 - 所有啟動／套用最新 code／完整重建／離開 Fast Dev 一律走 `MainViewModel.StartServicesAsync(dir, scope)`：只 `up -d --build --no-deps` scope 內服務、override 含目錄內所有 Fast Dev 服務、非 .NET 服務照常 up；不要另寫整包 `up`。容器在跑的「重啟」是 `docker restart`，不經此流程
 - 單服務啟動（非完整重建）會依 compose `depends_on` 遞迴帶起「未執行」的依賴（`ExpandDependencies`；已在跑的不動）；up 後若 scope 內容器被重建（ID 改變），會自動 `docker restart` 同目錄中在跑且直接／間接依賴它的服務（nginx 的 proxy_pass 寫死主機名，後端換 IP 後會 502），失敗只警告不回滾
+- 批次／多目錄／多步驟流程（停止、多目錄啟動、離開 Fast Dev 迴圈、環境切換、手動重載）由最外層 `BeginHeldOperation()` 持鎖、`finally` 內 `EndHeldOperation()` 放鎖，並把持有中的 `CancellationTokenSource` 以 `heldCts` 參數往下傳給 `StartServicesAsync`／`RunOperationAsync`／`RunComposeBatchAsync`／`EnsureNoPortConflictAsync`／`ConfirmAndStopPortConflictsAsync`／`OnFastDevSolutionChangedAsync`；內層收到 `heldCts` 就不查忙碌、不搶鎖、不放鎖、不把 `IsOperating` 設回 false（否則熱重載補跑會在目錄之間插隊）。不得用 AsyncLocal 或旗標判斷擁有者。`StartServicesAsync` 未收到 `heldCts` 時自己從開頭持鎖到結束。確認框與設定存取的 await 必須在持鎖之後
 - 熱重載遇操作進行中會記入 `_pendingReloadDirs`，操作結束（`OnIsOperatingChanged`）後補跑；Port 衝突在批次啟動開頭整批只問一次
 - 日誌一律用 `docker compose logs -f`（restart 後不中斷）；不再使用 `docker logs -f`
 - Views（`SettingsWindow`、`BranchSelectorWindow`）由 `MainViewModel` 直接實例化並呼叫 `ShowDialog()`，不透過 DI

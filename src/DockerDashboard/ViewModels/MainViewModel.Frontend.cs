@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 using Application = System.Windows.Application;
@@ -154,6 +155,15 @@ public partial class MainViewModel
         });
     }
 
+    // GUI 來源的「同組互斥」確認：預設跳框，測試可替換（參數：欲啟動的專案、佔用者）
+    internal Func<FrontendProject, FrontendProject, bool> ConfirmFrontendReplace { get; set; } = (project, occupant) =>
+        System.Windows.MessageBox.Show(
+            $"同組已有「{occupant.Name}」（{occupant.FolderName} / {occupant.BranchDisplay}）執行中。\n\n" +
+            $"要停止它並啟動「{project.Name}」嗎？",
+            "同組互斥確認",
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Question) == System.Windows.MessageBoxResult.Yes;
+
     [RelayCommand]
     private async Task StartFrontendAsync(FrontendProject? project)
     {
@@ -167,17 +177,17 @@ public partial class MainViewModel
 
             if (result is StartResult.GroupOccupied occupied)
             {
-                var confirm = System.Windows.MessageBox.Show(
-                    $"同組已有「{occupied.Occupant.Name}」（{occupied.Occupant.FolderName} / {occupied.Occupant.BranchDisplay}）執行中。\n\n" +
-                    $"要停止它並啟動「{project.Name}」嗎？",
-                    "同組互斥確認",
-                    System.Windows.MessageBoxButton.YesNo,
-                    System.Windows.MessageBoxImage.Question);
-                if (confirm != System.Windows.MessageBoxResult.Yes) return;
+                var occupant = occupied.Occupant;
+                if (!ConfirmOrReject(CliConflict.FrontendGroupOccupied,
+                        $"同組已有「{occupant.Name}」（{occupant.FolderName} / {occupant.BranchDisplay}）執行中。", "--replace",
+                        () => ConfirmFrontendReplace(project, occupant),
+                        new CliSuggestion($"dd frontend stop {occupant.Name}", "先停掉，再重下原指令")))
+                    return;
 
-                if (!await _frontendProcesses.StopDevAsync(occupied.Occupant))
+                if (!await _frontendProcesses.StopDevAsync(occupant))
                 {
-                    StatusMessage = $"⚠ 無法停止 {occupied.Occupant.Name}，已中止啟動 {project.Name}";
+                    StatusMessage = $"⚠ 無法停止 {occupant.Name}，已中止啟動 {project.Name}";
+                    CliScope.Current?.Report(project.Name, "failed", StatusMessage);
                     return;
                 }
 
@@ -189,16 +199,27 @@ public partial class MainViewModel
                 case StartResult.Started:
                     await RefreshBranchAsync(project);
                     if (!IsDevStartAttemptActive(project, attempt))
+                    {
+                        CliScope.Current?.Report(project.Name, "failed", $"{project.Name} 啟動已被中止或行程已結束");
                         return;
+                    }
                     AppendFrontendLog(project,
                         $"[{DateTime.Now:HH:mm:ss}] ▶ 啟動 dev server（{project.DevCommand}）於 {project.FolderPath}");
                     StatusMessage = $"▶ {project.Name} dev server 啟動中（{project.BranchDisplay}）";
+                    CliScope.Current?.Report(project.Name, "ok", StatusMessage);
                     UpdateFrontendRunningLabels();
                     break;
                 case StartResult.Failed failed:
                     project.Status = FrontendStatus.Crashed;
                     AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ❌ 啟動失敗: {failed.Message}");
                     StatusMessage = $"❌ {project.Name} 啟動失敗";
+                    CliScope.Current?.Report(project.Name, "failed", StatusMessage);
+                    break;
+                case StartResult.AlreadyRunning:
+                    CliScope.Current?.Report(project.Name, "ok", $"{project.Name} 已在執行");
+                    break;
+                case StartResult.GroupOccupied:
+                    CliScope.Current?.Report(project.Name, "failed", $"{project.Name} 啟動失敗：同組又被其他專案佔用");
                     break;
             }
         }
@@ -213,15 +234,18 @@ public partial class MainViewModel
     private async Task StopFrontendAsync(FrontendProject? project)
     {
         if (project == null) return;
+        var wasActive = _frontendProcesses.IsDevActive(project);
         var stopAttempt = InvalidateDevStartAttempt(project);
         if (!await _frontendProcesses.StopDevAsync(project))
         {
             StatusMessage = $"⚠ {project.Name} 停止未完成，行程可能仍在執行";
+            CliScope.Current?.Report(project.Name, "failed", StatusMessage);
             return;
         }
 
         if (IsCurrentDevStartAttempt(project, stopAttempt))
             project.IsStarting = false;
+        CliScope.Current?.Report(project.Name, "ok", wasActive ? $"{project.Name} dev server 已停止" : $"{project.Name} 未在執行");
     }
 
     [RelayCommand]
@@ -281,29 +305,14 @@ public partial class MainViewModel
         // npm install 等一次性指令或啟動途中也擋，避免 git 改檔與指令同時動工作區
         if (project.IsGitBusy || project.IsOneShotRunning || project.IsStarting)
         {
+            RejectFrontendBusyForCli(project);
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return;
         }
 
-        if (project.IsDevRunning)
-        {
-            var confirmRunning = System.Windows.MessageBox.Show(
-                $"專案 {project.Name} 的 dev server 執行中，切換分支可能造成不一致。\n\n確定要繼續嗎？",
-                "Dev Server 執行中警告",
-                System.Windows.MessageBoxButton.YesNo,
-                System.Windows.MessageBoxImage.Warning);
-            if (confirmRunning != System.Windows.MessageBoxResult.Yes) return;
-        }
+        if (project.IsDevRunning && !ConfirmFrontendRunning(project, "切換分支")) return;
 
-        if (project.IsDirty)
-        {
-            var confirmDirty = System.Windows.MessageBox.Show(
-                $"專案 {project.Name} 有未提交的變更，切換分支可能導致衝突。\n\n確定要繼續嗎？",
-                "未提交變更警告",
-                System.Windows.MessageBoxButton.YesNo,
-                System.Windows.MessageBoxImage.Warning);
-            if (confirmDirty != System.Windows.MessageBoxResult.Yes) return;
-        }
+        if (project.IsDirty && !ConfirmFrontendDirtySwitch(project)) return;
 
         project.IsGitBusy = true;
         try
@@ -318,24 +327,7 @@ public partial class MainViewModel
             if (selector.ShowDialog() != true || string.IsNullOrEmpty(selector.SelectedBranch))
                 return;
 
-            var targetBranch = selector.SelectedBranch;
-            StatusMessage = $"正在切換 {project.Name} 到分支 {targetBranch}...";
-            AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] 🔀 切換 → {targetBranch}");
-
-            var (success, output) = await _gitService.CheckoutAsync(project.FolderPath, targetBranch);
-
-            if (success)
-            {
-                project.CurrentBranch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
-                project.IsDirty = await _gitService.IsDirtyAsync(project.FolderPath);
-                StatusMessage = $"✅ {project.Name} 已切換到 {project.CurrentBranch}";
-                AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ✅ 分支切換成功: {project.CurrentBranch}");
-            }
-            else
-            {
-                StatusMessage = $"⚠ {project.Name} 分支切換失敗";
-                AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ❌ 分支切換失敗: {output}");
-            }
+            await CheckoutFrontendBranchAsync(project, selector.SelectedBranch);
         }
         catch (Exception ex)
         {
@@ -345,6 +337,50 @@ public partial class MainViewModel
         finally
         {
             project.IsGitBusy = false;
+        }
+    }
+
+    // dev server 執行中確認（切分支、Pull 共用）：GUI 跳框，CLI 帶 --allow-running 才放行
+    private bool ConfirmFrontendRunning(FrontendProject project, string action) => ConfirmOrReject(
+        CliConflict.FrontendRunning, $"專案 {project.Name} 的 dev server 執行中，{action}可能造成不一致。", "--allow-running",
+        () => System.Windows.MessageBox.Show(
+            $"專案 {project.Name} 的 dev server 執行中，{action}可能造成不一致。\n\n確定要繼續嗎？",
+            "Dev Server 執行中警告",
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning) == System.Windows.MessageBoxResult.Yes,
+        new CliSuggestion($"dd frontend stop {project.Name}", "先停掉 dev server"));
+
+    // 未提交變更確認：GUI 跳框，CLI 帶 --allow-dirty 才放行
+    private bool ConfirmFrontendDirtySwitch(FrontendProject project) => ConfirmOrReject(
+        CliConflict.DirtyOnSwitch, $"專案 {project.Name} 有未提交的變更，切換分支可能導致衝突。", "--allow-dirty",
+        () => System.Windows.MessageBox.Show(
+            $"專案 {project.Name} 有未提交的變更，切換分支可能導致衝突。\n\n確定要繼續嗎？",
+            "未提交變更警告",
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning) == System.Windows.MessageBoxResult.Yes,
+        new CliSuggestion(null, "先 commit 或 stash 再切換分支"));
+
+    // 選好目標分支之後的切換與狀態刷新；GUI（選擇視窗）與 CLI（直接指定）共用，呼叫端負責佔住 IsGitBusy
+    private async Task CheckoutFrontendBranchAsync(FrontendProject project, string targetBranch)
+    {
+        StatusMessage = $"正在切換 {project.Name} 到分支 {targetBranch}...";
+        AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] 🔀 切換 → {targetBranch}");
+
+        var (success, output) = await _gitService.CheckoutAsync(project.FolderPath, targetBranch);
+
+        if (success)
+        {
+            project.CurrentBranch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
+            project.IsDirty = await _gitService.IsDirtyAsync(project.FolderPath);
+            StatusMessage = $"✅ {project.Name} 已切換到 {project.CurrentBranch}";
+            CliScope.Current?.Report(project.Name, "ok", StatusMessage);
+            AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ✅ 分支切換成功: {project.CurrentBranch}");
+        }
+        else
+        {
+            StatusMessage = $"⚠ {project.Name} 分支切換失敗";
+            CliScope.Current?.Report(project.Name, "failed", StatusMessage);
+            AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ❌ 分支切換失敗: {output}");
         }
     }
 
@@ -367,33 +403,43 @@ public partial class MainViewModel
         // npm install 等一次性指令或啟動途中也擋，避免 git 改檔與指令同時動工作區
         if (project.IsGitBusy || project.IsOneShotRunning || project.IsStarting)
         {
+            RejectFrontendBusyForCli(project);
             StatusMessage = "⚠ 已有操作進行中，請稍候";
             return;
         }
 
-        if (project.IsDevRunning)
-        {
-            var confirmRunning = System.Windows.MessageBox.Show(
-                $"專案 {project.Name} 的 dev server 執行中，Pull 可能造成不一致。\n\n確定要繼續嗎？",
-                "Dev Server 執行中警告",
-                System.Windows.MessageBoxButton.YesNo,
-                System.Windows.MessageBoxImage.Warning);
-            if (confirmRunning != System.Windows.MessageBoxResult.Yes) return;
-        }
+        if (project.IsDevRunning && !ConfirmFrontendRunning(project, "Pull ")) return;
 
         project.IsGitBusy = true;
         try
         {
             var remoteBranches = await _gitService.GetRemoteBranchesAsync(project.FolderPath);
 
-            var selector = new Views.BranchSelectorWindow(
-                project.Name, project.CurrentBranch, [], remoteBranches, isPullMode: true);
-            selector.Owner = Application.Current.MainWindow;
+            string remoteBranch;
+            if (CliScope.Current is { } cli)
+            {
+                // CLI 不開選擇視窗：pull 目前分支對應的遠端分支
+                var current = await _gitService.GetCurrentBranchAsync(project.FolderPath);
+                var matched = FindRemoteOfBranch(remoteBranches, current);
+                if (matched == null)
+                {
+                    StatusMessage = $"⚠ {project.Name} 找不到目前分支「{current}」對應的遠端分支";
+                    cli.Report(project.Name, "failed", StatusMessage);
+                    return;
+                }
+                remoteBranch = matched;
+            }
+            else
+            {
+                var selector = new Views.BranchSelectorWindow(
+                    project.Name, project.CurrentBranch, [], remoteBranches, isPullMode: true);
+                selector.Owner = Application.Current.MainWindow;
 
-            if (selector.ShowDialog() != true || string.IsNullOrEmpty(selector.SelectedBranch))
-                return;
+                if (selector.ShowDialog() != true || string.IsNullOrEmpty(selector.SelectedBranch))
+                    return;
 
-            var remoteBranch = selector.SelectedBranch;
+                remoteBranch = selector.SelectedBranch;
+            }
             StatusMessage = $"正在 pull {project.Name}（{remoteBranch}）...";
             AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ⬇ Pull ← {remoteBranch}");
 
@@ -403,11 +449,17 @@ public partial class MainViewModel
             {
                 AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ⚠ 有未提交變更，請先 commit 或 stash");
                 StatusMessage = $"⚠ {project.Name} 有未提交變更，請先 commit 或 stash";
-                System.Windows.MessageBox.Show(
-                    $"專案 {project.Name} 有未提交的變更，請先 commit 或 stash 後再 Pull。",
-                    "有未提交變更",
-                    System.Windows.MessageBoxButton.OK,
-                    System.Windows.MessageBoxImage.Warning);
+                ConfirmOrReject(CliConflict.DirtyOnPull, $"專案 {project.Name} 有未提交的變更，無法 Pull。", null,
+                    () =>
+                    {
+                        System.Windows.MessageBox.Show(
+                            $"專案 {project.Name} 有未提交的變更，請先 commit 或 stash 後再 Pull。",
+                            "有未提交變更",
+                            System.Windows.MessageBoxButton.OK,
+                            System.Windows.MessageBoxImage.Warning);
+                        return false;
+                    },
+                    new CliSuggestion(null, "先 commit 或 stash 再 Pull"));
                 return;
             }
 
@@ -420,23 +472,27 @@ public partial class MainViewModel
             if (result.Success)
             {
                 StatusMessage = $"✅ {project.Name} pull 成功";
+                CliScope.Current?.Report(project.Name, "ok", StatusMessage);
                 AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ✔ Pull 成功");
             }
             else if (result.Restored)
             {
                 var shortSha = result.PreviousSha is { Length: >= 7 } sha ? sha[..7] : result.PreviousSha;
                 StatusMessage = $"❌ {project.Name} pull 失敗，已還原至 {shortSha}";
+                CliScope.Current?.Report(project.Name, "failed", StatusMessage);
                 AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ✖ Pull 失敗，已還原至 {shortSha}");
             }
             else
             {
                 StatusMessage = $"❌ {project.Name} pull 失敗，還原失敗: {result.RestoreError}";
+                CliScope.Current?.Report(project.Name, "failed", StatusMessage);
                 AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ✖ Pull 失敗，還原失敗: {result.RestoreError}");
             }
         }
         catch (Exception ex)
         {
             StatusMessage = $"⚠ {project.Name} pull 失敗";
+            CliScope.Current?.Report(project.Name, "failed", StatusMessage);
             AppendFrontendLog(project, $"[例外] {ex.Message}");
         }
         finally

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.Input;
+using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 
@@ -100,54 +101,84 @@ public partial class MainViewModel
         if (choice == null) return;
         var project = choice.Project;
         var target = choice.Name;
-        if (project.SelectedEnvironment == target) return;
-        if (IsBusy)
+        if (project.SelectedEnvironment == target)
         {
-            StatusMessage = "⚠ 已有操作進行中，請稍候";
-            return;
+            // CLI 下 --restart 要能對「已選定但容器還是舊環境」的專案生效；其餘情況維持原本直接返回
+            var cliPending = CliScope.Current != null && RunningFastDev(project).Any(s => s.AppliedEnvironment != target);
+            if (!cliPending)
+            {
+                CliScope.Current?.Report(project.Name, "ok", $"{project.Name} 已是 {target} 環境");
+                return;
+            }
         }
-
-        // 選單已不列 Production，但舊選單項目或掃描結果仍可能送進來；未開放時不能靠確認框放行
-        if (target == ProjectEnvironment.Production && !_allowProductionEnvironment)
+        // 從確認框、寫設定到重啟迴圈全程持有操作鎖，兩個環境指令才不會交錯
+        var held = BeginHeldOperation();
+        if (held == null) return;
+        try
         {
-            StatusMessage = "⚠ 未開啟「允許 Production 環境」，無法切換至 Production";
-            return;
+            // 選單已不列 Production，但舊選單項目或掃描結果仍可能送進來；未開放時不能靠確認框放行
+            if (target == ProjectEnvironment.Production && !_allowProductionEnvironment)
+            {
+                StatusMessage = "⚠ 未開啟「允許 Production 環境」，無法切換至 Production";
+                return;
+            }
+
+            if (target == ProjectEnvironment.Production && !ConfirmOrReject(
+                    CliConflict.Production, $"「{project.Name}」切換至 Production 只能在畫面上確認。", null,
+                    () => ConfirmProductionEnvironment(project), new CliSuggestion(null, "請在畫面上操作")))
+            {
+                StatusMessage = $"已取消 {project.Name} 切換至 Production";
+                return;
+            }
+
+            project.SelectedEnvironment = target;
+            OnPropertyChanged(nameof(SelectedProjectIsProduction));
+            await _settingsService.UpdateAsync(s => ProjectEnvironment.Set(s.ProjectEnvironments, project.FolderPath, target));
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] 🌐 {project.Name} 環境切換為 {target}");
+
+            // 只有 Fast Dev 的 .NET 服務吃這個環境；一般 image 的服務重啟也不會變。
+            // 只重啟套用中環境與新環境不同的服務
+            RefreshEnvironmentPending(project);
+            var running = RunningFastDev(project).Where(s => s.AppliedEnvironment != target).ToList();
+            if (running.Count == 0)
+            {
+                StatusMessage = $"{project.Name} 環境已設為 {target}，下次啟動生效";
+                CliScope.Current?.Report(project.Name, "ok", StatusMessage);
+                return;
+            }
+
+            // CLI 來源不問：帶 --restart 才重啟，否則回報待重啟
+            var restartNow = CliScope.Current is { } cli
+                ? cli.HasFlag("--restart")
+                : ConfirmRestartForEnvironment(project);
+            if (!restartNow)
+            {
+                StatusMessage = $"{project.Name} 環境已設為 {target}，重新啟動後生效";
+                if (CliScope.Current is { } notRestarted)
+                {
+                    notRestarted.Report(project.Name, "ok", $"{project.Name} 環境已設為 {target}，待重啟後生效");
+                    notRestarted.Suggest(new CliSuggestion($"dd env {project.Name} {target} --restart", "立即重啟套用環境"));
+                }
+                return;
+            }
+
+            // 環境已寫入；後面的重啟若被拒絕或失敗，回應仍要交代環境已經切換
+            CliScope.Current?.Report(project.Name, "ok", $"{project.Name} 環境已設為 {target}");
+
+            // 使用者剛在上面確認過環境，啟動時不再重問
+            // 一次取消代表整批取消：前一個目錄被取消就不再重啟後續目錄
+            _lastOperationCancelled = false;
+            foreach (var group in running.GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
+            {
+                // 開始前就已取消（例如 Port 衝突停止期間）不再進入下一個目錄
+                if (held.IsCancellationRequested) break;
+                await StartServicesAsync(group.Key, group.ToList(), environmentConfirmed: true, heldCts: held);
+                if (_lastOperationCancelled) break;
+            }
         }
-
-        if (target == ProjectEnvironment.Production && !ConfirmProductionEnvironment(project))
+        finally
         {
-            StatusMessage = $"已取消 {project.Name} 切換至 Production";
-            return;
-        }
-
-        project.SelectedEnvironment = target;
-        OnPropertyChanged(nameof(SelectedProjectIsProduction));
-        await _settingsService.UpdateAsync(s => ProjectEnvironment.Set(s.ProjectEnvironments, project.FolderPath, target));
-        AppendLog($"[{DateTime.Now:HH:mm:ss}] 🌐 {project.Name} 環境切換為 {target}");
-
-        // 只有 Fast Dev 的 .NET 服務吃這個環境；一般 image 的服務重啟也不會變。
-        // 只重啟套用中環境與新環境不同的服務
-        RefreshEnvironmentPending(project);
-        var running = RunningFastDev(project).Where(s => s.AppliedEnvironment != target).ToList();
-        if (running.Count == 0)
-        {
-            StatusMessage = $"{project.Name} 環境已設為 {target}，下次啟動生效";
-            return;
-        }
-
-        if (!ConfirmRestartForEnvironment(project))
-        {
-            StatusMessage = $"{project.Name} 環境已設為 {target}，重新啟動後生效";
-            return;
-        }
-
-        // 使用者剛在上面確認過環境，啟動時不再重問
-        // 一次取消代表整批取消：前一個目錄被取消就不再重啟後續目錄
-        _lastOperationCancelled = false;
-        foreach (var group in running.GroupBy(s => s.WorkingDirectory, StringComparer.OrdinalIgnoreCase))
-        {
-            await StartServicesAsync(group.Key, group.ToList(), environmentConfirmed: true);
-            if (_lastOperationCancelled) break;
+            EndHeldOperation(held);
         }
     }
 
@@ -168,7 +199,9 @@ public partial class MainViewModel
             .OfType<DockerProject>()
             .Where(p => p.IsProductionEnvironment)
             .Distinct();
-        return productionProjects.All(ConfirmProductionEnvironment);
+        return productionProjects.All(p => ConfirmOrReject(
+            CliConflict.Production, $"「{p.Name}」的環境是 Production，只能在畫面上確認後啟動。", null,
+            () => ConfirmProductionEnvironment(p), new CliSuggestion(null, "請在畫面上操作")));
     }
 
     // compose 的錯誤輸出可能原樣回顯 override 的內容行，寫進日誌前先遮蔽憑證值

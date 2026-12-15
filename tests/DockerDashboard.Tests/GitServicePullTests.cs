@@ -51,6 +51,50 @@ public class GitServicePullTests : IDisposable
     }
 
     [Fact]
+    public async System.Threading.Tasks.Task CheckoutAsync_含斜線的本地分支直接切換_不另建錯名分支()
+    {
+        RunGit(_localDir, "branch", "feat/x");
+
+        var (success, _) = await _sut.CheckoutAsync(_localDir, "feat/x");
+
+        Assert.True(success);
+        Assert.Equal("feat/x", RunGit(_localDir, "rev-parse", "--abbrev-ref", "HEAD").Output.Trim());
+        Assert.NotEqual(0, RunGit(_localDir, "rev-parse", "-q", "--verify", "refs/heads/x").ExitCode);
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task CheckoutAsync_選遠端分支但本地已有同名分支時切到本地且不丟未推送commit()
+    {
+        RunGit(_localDir, "checkout", "-b", "feat/x");
+        RunGit(_localDir, "push", "-u", "origin", "feat/x");
+        File.WriteAllText(Path.Combine(_localDir, "c.txt"), "unpushed\n");
+        RunGit(_localDir, "add", "c.txt");
+        RunGit(_localDir, "commit", "-m", "unpushed");
+        var unpushed = RunGit(_localDir, "rev-parse", "HEAD").Output.Trim();
+        RunGit(_localDir, "checkout", "main");
+
+        var (success, _) = await _sut.CheckoutAsync(_localDir, "origin/feat/x");
+
+        Assert.True(success);
+        Assert.Equal("feat/x", RunGit(_localDir, "rev-parse", "--abbrev-ref", "HEAD").Output.Trim());
+        Assert.Equal(unpushed, RunGit(_localDir, "rev-parse", "HEAD").Output.Trim());
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task CheckoutAsync_只有遠端分支時建立同名追蹤分支()
+    {
+        RunGit(_otherDir, "checkout", "-b", "feat/y");
+        RunGit(_otherDir, "push", "origin", "feat/y");
+        RunGit(_localDir, "fetch", "origin");
+
+        var (success, _) = await _sut.CheckoutAsync(_localDir, "origin/feat/y");
+
+        Assert.True(success);
+        Assert.Equal("feat/y", RunGit(_localDir, "rev-parse", "--abbrev-ref", "HEAD").Output.Trim());
+        Assert.Equal("origin/feat/y", RunGit(_localDir, "rev-parse", "--abbrev-ref", "@{upstream}").Output.Trim());
+    }
+
+    [Fact]
     public async System.Threading.Tasks.Task PullAsync_FastForward成功時更新工作樹並回傳成功()
     {
         File.WriteAllText(Path.Combine(_otherDir, "b.txt"), "other change\n");
