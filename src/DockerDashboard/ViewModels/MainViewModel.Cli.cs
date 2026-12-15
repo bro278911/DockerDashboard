@@ -277,7 +277,9 @@ public partial class MainViewModel
         var operation = IsOperating ? StatusMessage : null;
         var frontends = InternalProjects.Concat(ExternalProjects).ToList();
 
-        var lines = new List<string>();
+        var lease = _cliLease.Snapshot();
+        var lines = new List<string> { CliLeaseReport.StatusLine(lease) };
+        if (lease.Queue.Count > 0) lines.Add(CliLeaseReport.QueueLine(lease));
         if (operation != null) lines.Add($"進行中：{operation}");
         foreach (var project in Projects)
         {
@@ -290,6 +292,7 @@ public partial class MainViewModel
 
         ctx.Succeed(string.Join('\n', lines), new
         {
+            lease = CliLeaseReport.Data(lease),
             operation,
             projects = Projects.Select(p => new
             {

@@ -36,7 +36,7 @@ public class CliConfirmTests : IDisposable
             _settings, new ContainerMonitorService(_cli), _build, _reload,
             // UpdateService 建構子需要 Velopack 安裝環境，測試用不到更新功能，跳過建構子
             (UpdateService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UpdateService)),
-            new FrontendProcessManager(new NodeProcessService()))
+            new FrontendProcessManager(new NodeProcessService()), new CliLease(TimeProvider.System))
         {
             _dotnetSdkChecked = true,
             _dotnetSdkAvailable = true,

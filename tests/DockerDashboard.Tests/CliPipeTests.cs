@@ -273,6 +273,43 @@ public class CliPipeTests
     }
 
     [Fact]
+    public async Task 取消回呼拋例外時記警告且伺服器繼續服務()
+    {
+        var name = NewName();
+        var warned = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        using var server = new CliServer(name, async (_, ct) =>
+        {
+            if (Interlocked.Increment(ref calls) > 1) return (0, "ok");
+            using var registration = ct.Register(() => throw new InvalidOperationException("回呼炸了"));
+            arrived.SetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                finished.SetResult();
+            }
+            return (1, "已取消");
+        }, message => warned.TrySetResult(message));
+        Assert.True(server.Start());
+
+        using var cts = new CancellationTokenSource();
+        var sending = CliPipe.SendAsync(name, ["up"], null, cts.Token);
+        await arrived.Task.WaitAsync(HangGuard);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(HangGuard));
+        await finished.Task.WaitAsync(HangGuard);
+
+        var next = await CliPipe.SendAsync(name, ["status"], null, CancellationToken.None).WaitAsync(HangGuard);
+        Assert.Equal((0, "ok"), next);
+        Assert.Contains("回呼炸了", await warned.Task.WaitAsync(HangGuard));
+    }
+
+    [Fact]
     public async Task handler正常結束時ct不被取消且回應照常送達()
     {
         var name = NewName();

@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 using Application = System.Windows.Application;
@@ -26,6 +27,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly FastDevReloadService _fastDevReload;
     private readonly UpdateService _updateService;
     private readonly FrontendProcessManager _frontendProcesses;
+    private readonly CliLease _cliLease;
     private Forms.NotifyIcon? _notifyIcon;
     // 兩份清單各自的「內容是否可信」旗標，供 SaveSettingsAsync 判斷可否覆寫對應設定欄位。
     // 載入中或重新掃描中集合會是空的或不完整，此時存檔會把設定寫成空清單
@@ -117,7 +119,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         HostBuildService hostBuild,
         FastDevReloadService fastDevReload,
         UpdateService updateService,
-        FrontendProcessManager frontendProcesses)
+        FrontendProcessManager frontendProcesses,
+        CliLease cliLease)
     {
         _dockerCli = dockerCli;
         _gitService = gitService;
@@ -128,6 +131,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _fastDevReload = fastDevReload;
         _updateService = updateService;
         _frontendProcesses = frontendProcesses;
+        _cliLease = cliLease;
 
         _scanner.Log = message => AppendLog($"[{DateTime.Now:HH:mm:ss}] {message}");
 

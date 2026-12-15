@@ -4,6 +4,7 @@ using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 using DockerDashboard.ViewModels;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DockerDashboard.Tests;
 
@@ -18,6 +19,8 @@ public class CliBackendTests : IDisposable
     internal readonly FakeGit _git = new();
     internal readonly FakeHostBuild _build = new();
     internal readonly FrontendProcessManager _frontend = new(new NodeProcessService());
+    internal readonly FakeTimeProvider _time = new();
+    internal readonly CliLease _lease;
     private readonly SettingsService _settings;
     internal readonly MainViewModel _vm;
     internal readonly DockerProject _alpha;
@@ -32,12 +35,13 @@ public class CliBackendTests : IDisposable
         _dirB = MakeDir("beta-src", "web");
 
         _settings = new SettingsService(Path.Combine(_root, "settings.json"));
+        _lease = new CliLease(_time);
         _vm = new MainViewModel(
             _cli, _git, new ComposeFileScanner(new ScanCacheService(Path.Combine(_root, "cache.json"))),
             _settings, new ContainerMonitorService(_cli), _build, _reload,
             // UpdateService 建構子需要 Velopack 安裝環境，測試用不到更新功能，跳過建構子
             (UpdateService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UpdateService)),
-            _frontend)
+            _frontend, _lease)
         {
             _dotnetSdkChecked = true,
             _dotnetSdkAvailable = true,

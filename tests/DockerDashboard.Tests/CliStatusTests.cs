@@ -61,6 +61,34 @@ public class CliStatusTests : IDisposable
     }
 
     [Fact]
+    public async Task status輸出含佔用行與排隊行且json含lease物件()
+    {
+        _env._lease.TryTake("A");
+        var waiting = _env._lease.TakeWaitAsync("B", CancellationToken.None);
+
+        var response = await _env.Run("status --json");
+        var text = (await _env.Run("status")).Message.Split('\n');
+
+        var lease = DataOf(response).GetProperty("lease");
+        Assert.Equal("A", lease.GetProperty("holder").GetString());
+        Assert.Equal("B", Assert.Single(lease.GetProperty("queue").EnumerateArray()).GetProperty("owner").GetString());
+        Assert.StartsWith("佔用：A（到 ", text[0]);
+        Assert.Equal("排隊：B", text[1]);
+
+        _env._lease.Release("A");
+        await waiting;
+    }
+
+    [Fact]
+    public async Task 無人佔用時status第一行為佔用無()
+    {
+        var response = await _env.Run("status");
+
+        Assert.Equal("佔用：無", response.Message.Split('\n')[0]);
+        Assert.DoesNotContain("排隊：", response.Message);
+    }
+
+    [Fact]
     public async Task 後端忙碌時status仍回0()
     {
         _env._vm.IsOperating = true;

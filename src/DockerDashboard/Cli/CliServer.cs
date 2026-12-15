@@ -204,12 +204,12 @@ public sealed class CliServer : IDisposable
         }
     }
 
-    private static async Task WatchDisconnectAsync(
+    private async Task WatchDisconnectAsync(
         NamedPipeServerStream pipe, CancellationTokenSource handlerCts, CancellationToken stop)
     {
         try
         {
-            await pipe.ReadAsync(new byte[1], stop);
+            _ = await pipe.ReadAsync(new byte[1], stop);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
@@ -220,7 +220,15 @@ public sealed class CliServer : IDisposable
             // 斷線或伺服器關閉：視同用戶端離開
         }
 
-        // handlerCts 在 watch 結束前不會被釋放（見 HandleAsync 的 finally）
-        await handlerCts.CancelAsync();
+        // handlerCts 在 watch 結束前不會被釋放（見 HandleAsync 的 finally）。
+        // 取消回呼（例如 CliLease 的 Changed 處理常式）拋例外時只記警告，不能蓋掉 handler 的結果
+        try
+        {
+            await handlerCts.CancelAsync();
+        }
+        catch (Exception ex)
+        {
+            _logWarning($"[{DateTime.Now:HH:mm:ss}] ⚠ CLI 取消回呼拋例外：{ex.Message}");
+        }
     }
 }
