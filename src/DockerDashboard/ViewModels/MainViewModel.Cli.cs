@@ -24,7 +24,6 @@ public partial class MainViewModel
     }
 
     // CLI 指令入口：先擋「還在啟動／對話框開著／Docker 不通」，再在 CLI 來源標記內執行對應的既有操作。
-    // 目前只接後端種類，其餘種類由後續 task 補上
     internal async Task<CliResponse> ExecuteCliAsync(CliCommand command)
     {
         if (command.Kind == CliCommandKind.Help)
@@ -121,11 +120,14 @@ public partial class MainViewModel
                 ReportStatusForCli(ctx);
                 break;
             case CliCommandKind.Cancel:
-                if (IsOperating)
+                // 切分支、pull 只亮 IsOperating 沒有 CTS，送出取消也不會生效，不能回 ok
+                if (_operationCts != null)
                 {
                     CancelOperation();
                     ctx.Report("cancel", "ok", "已送出取消");
                 }
+                else if (IsOperating)
+                    ctx.Report("cancel", "failed", "目前的操作無法取消");
                 else
                     ctx.Report("cancel", "failed", "目前沒有進行中的操作");
                 break;

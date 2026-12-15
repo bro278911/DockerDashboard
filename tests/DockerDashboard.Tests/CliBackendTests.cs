@@ -330,6 +330,20 @@ public class CliBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task cancel遇到不可取消的操作時回1且不進入取消中狀態()
+    {
+        // 切分支、pull 這類操作只亮 IsOperating、沒有可取消的 CTS
+        _vm.IsOperating = true;
+
+        var cancel = await Run("cancel");
+
+        Assert.Equal(CliExitCode.Failed, cancel.ExitCode);
+        Assert.Equal("目前的操作無法取消", cancel.Message);
+        Assert.False(_vm.IsCancelling);
+        _vm.IsOperating = false;
+    }
+
+    [Fact]
     public async Task GUI有對話框開著時任何指令都被拒絕()
     {
         _vm.IsModalDialogOpen = () => true;
