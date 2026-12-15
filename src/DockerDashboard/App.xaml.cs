@@ -33,7 +33,8 @@ public partial class App : System.Windows.Application
         or CliCommandKind.FrontendStart or CliCommandKind.FrontendStop
         or CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch
         or CliCommandKind.Import or CliCommandKind.FrontendImport
-        or CliCommandKind.Remove or CliCommandKind.FrontendRemove;
+        or CliCommandKind.Remove or CliCommandKind.FrontendRemove
+        or CliCommandKind.Cancel;
 
     // lease 指令與佔用檢查不經 Dispatcher，所以不受對話框與忙碌檢查影響；等待中 ct 被取消會拋 OperationCanceledException
     internal static async Task<(int ExitCode, string Output)> RouteCliAsync(

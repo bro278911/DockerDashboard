@@ -66,6 +66,19 @@ public class CliAppHandlerTests
     }
 
     [Fact]
+    public async Task 他人佔用時cancel回2且不取消操作()
+    {
+        var env = new Env();
+        env.Lease.TryTake("A");
+
+        var (exitCode, output) = await env.Route("cancel", "B");
+
+        Assert.Equal(CliExitCode.Rejected, exitCode);
+        Assert.Contains("佔用中：A（取得 ", output);
+        Assert.Equal(0, env.Executed);
+    }
+
+    [Fact]
     public async Task 他人佔用時其他owner的寫入指令也回2()
     {
         var env = new Env();
@@ -121,7 +134,6 @@ public class CliAppHandlerTests
     [Theory]
     [InlineData("status")]
     [InlineData("help")]
-    [InlineData("cancel")]
     public async Task 非寫入指令不受佔用限制(string line)
     {
         var env = new Env();
@@ -184,7 +196,7 @@ public class CliAppHandlerTests
     {
         var noCheck = new[]
         {
-            CliCommandKind.Status, CliCommandKind.Help, CliCommandKind.Cancel,
+            CliCommandKind.Status, CliCommandKind.Help,
             CliCommandKind.LeaseTake, CliCommandKind.LeaseRelease, CliCommandKind.LeaseStatus,
         };
 

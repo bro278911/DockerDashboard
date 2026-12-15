@@ -130,7 +130,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -o ../../publish
 
 - 先設定環境變數 `DD_OWNER` 作為身分（例如 `$env:DD_OWNER = "alice"`）；`lease take`、`lease release` 沒設會回 exit code 64。
 - 全機同一時間只有一位佔用者，其餘排隊（先到先得）。佔用 2 小時後自動交棒給排隊的下一位；持有者每下一次寫入指令就重新計時 2 小時。
-- 有人佔用時，其他身分下寫入指令（`up`、`down`、`service`、`pull`、`branch`、`env`、`frontend start／stop／pull／branch／import／remove`、`import`、`remove`）會被拒絕（exit code 2），輸出會寫明佔用者與到期時間。`status`、`cancel`、`lease` 與 `help` 不受限。
+- 有人佔用時，其他身分下寫入指令（`up`、`down`、`service`、`pull`、`branch`、`env`、`frontend start／stop／pull／branch／import／remove`、`import`、`remove`、`cancel`）會被拒絕（exit code 2），輸出會寫明佔用者與到期時間。`status`、`lease` 與 `help` 不受限；GUI 上的取消按鈕也不受限。
 - 沒有人佔用時，任何人（含沒設 `DD_OWNER`）都可以直接下寫入指令。
 - 佔用只存在記憶體，重開 Docker Dashboard 即清空。GUI 上的操作不受佔用限制；主視窗會顯示目前佔用者，可手動「強制解除」。
 
