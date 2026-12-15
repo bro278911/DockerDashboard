@@ -112,7 +112,7 @@ MainWindow
 - **身分**：`dd.exe` 讀環境變數 `DD_OWNER` 放進請求 JSON 的 `owner` 欄位（空值不寫入）；伺服器端 `owner` 必須是字串。`lease take|release` 未帶 owner 回 exit code 64；寫入指令未帶 owner 時，只有「無人佔用」才放行。
 - **寫入指令 vs 不檢查**：需佔用檢查的清單是 `App.IsWriteCommand`（up／down／service *／pull／branch／env／frontend start|stop|pull|branch|import|remove／import／remove）；`status`、`help`、`cancel`、`lease *` 不檢查。持有者本人通過檢查時順便續約；被他人佔用回 exit code 2（`CliLeaseReport.HeldByOther`）。新增寫入類 `CliCommandKind` 必須加進該清單。
 - **斷線偵測**：`CliServer` 在請求行之後起背景讀取，用戶端送完請求行後**不得再送任何資料**——伺服器讀到任何結果（EOF、例外或資料）都視為斷線並取消 handler 的 `CancellationToken`，讓 `lease take --wait` 的排隊項目出隊。此為通訊協定假設，改 `dd.exe` 傳輸時不可破壞。
-- **匯入／移除**：`dd import <路徑>` 路徑正規化後以 OrdinalIgnoreCase 比對既有 `FolderPath`，已匯入視為 ok；成功後自 recent 清單移除並存設定。`dd remove <專案>` 忙碌時拒絕（`RemoveProjectAsync` 忙碌會靜默返回）、會先停在跑的服務。`dd frontend import <路徑> --internal|--external` 須且僅能指定一個組別旗標，不跳 `FrontendProjectDialog`；資料夾不存在、同名專案（拒絕）、無 `package.json` 都不跳框直接失敗／拒絕。`dd frontend remove <前端>` 在 dev server 執行中或專案忙碌時拒絕。
+- **匯入／移除**：`dd import <路徑>` 與 `dd frontend import` 的路徑須為絕對路徑（GUI 工作目錄是 %LOCALAPPDATA%，相對路徑回 64），無法取得資料夾名稱（如 `C:\`）也回 64；路徑正規化後以 OrdinalIgnoreCase 比對既有 `FolderPath`，已匯入視為 ok；成功後自 recent 清單移除並存設定。`dd remove <專案>` 忙碌時拒絕（`RemoveProjectAsync` 忙碌會靜默返回）、會先停在跑的服務。`dd frontend import <路徑> --internal|--external` 須且僅能指定一個組別旗標，不跳 `FrontendProjectDialog`；資料夾不存在、同名專案（拒絕）、無 `package.json` 都不跳框直接失敗／拒絕。`dd frontend remove <前端>` 在 dev server 執行中或專案忙碌時拒絕。
 - **`CliLease.Changed`**：不帶狀態，且可能在任意執行緒（含計時器執行緒）於鎖外觸發；訂閱端須重讀 `Snapshot()` 並回 Dispatcher 更新 UI（參考 `MainViewModel.OnCliLeaseChanged`）。
 
 ## 重要慣例

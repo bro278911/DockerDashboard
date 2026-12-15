@@ -99,7 +99,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -o ../../publish
 | `dd frontend stop <前端>` | 停止前端 dev server |
 | `dd frontend pull <前端>` | Pull 前端專案 |
 | `dd frontend branch <前端> <分支>` | 切換前端專案分支 |
-| `dd import <路徑>` | 匯入後端專案資料夾（已匯入視為成功） |
+| `dd import <路徑>` | 匯入後端專案資料夾（須為絕對路徑；已匯入視為成功） |
 | `dd remove <專案>` | 移除已匯入的後端專案（會先停止執行中的服務） |
 | `dd frontend import <路徑> --internal\|--external` | 匯入前端專案，須指定內部或外部組 |
 | `dd frontend remove <前端>` | 移除已匯入的前端專案（dev server 執行中會被拒絕） |

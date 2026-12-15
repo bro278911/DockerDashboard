@@ -516,6 +516,31 @@ public class CliBackendTests : IDisposable
         Assert.DoesNotContain(_vm.Projects, p => p.FolderPath == dir);
     }
 
+    [Theory]
+    [InlineData("import .")]
+    [InlineData("import gamma")]
+    [InlineData("frontend import . --internal")]
+    [InlineData("frontend import gamma --external")]
+    public async Task 匯入相對路徑回64且不匯入(string line)
+    {
+        var response = await Run(line);
+
+        Assert.Equal(CliExitCode.Usage, response.ExitCode);
+        Assert.Contains("絕對路徑", response.Message);
+        Assert.Equal(2, _vm.Projects.Count);
+    }
+
+    [Theory]
+    [InlineData("import C:\\")]
+    [InlineData("frontend import C:\\ --internal")]
+    public async Task 匯入磁碟根目錄回64(string line)
+    {
+        var response = await Run(line);
+
+        Assert.Equal(CliExitCode.Usage, response.ExitCode);
+        Assert.Contains("專案名稱", response.Message);
+    }
+
     [Fact]
     public async Task remove移除專案()
     {

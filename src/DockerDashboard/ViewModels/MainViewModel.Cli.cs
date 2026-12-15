@@ -237,11 +237,30 @@ public partial class MainViewModel
         }
     }
 
+    // GUI 工作目錄是 %LOCALAPPDATA%，不是 dd 呼叫端所在資料夾，相對路徑會解析到錯的地方，故一律要求絕對路徑
+    private static bool TryResolveImportFolder(CliContext ctx, string path, out string folder, out string name)
+    {
+        folder = name = string.Empty;
+        if (!Path.IsPathFullyQualified(path))
+        {
+            ctx.Usage("請用絕對路徑（dd 不會用你目前所在的資料夾解析相對路徑）");
+            return false;
+        }
+
+        folder = Path.GetFullPath(path).TrimEnd('\\', '/');
+        name = Path.GetFileName(folder);
+        if (name.Length == 0)
+        {
+            ctx.Usage($"無法從路徑取得專案名稱：{path}");
+            return false;
+        }
+        return true;
+    }
+
     // 匯入後端專案：路徑去尾端分隔符後與既有 FolderPath 以 OrdinalIgnoreCase 比對
     private async Task CliImportAsync(CliContext ctx, string path)
     {
-        var folder = Path.GetFullPath(path).TrimEnd('\\', '/');
-        var name = Path.GetFileName(folder);
+        if (!TryResolveImportFolder(ctx, path, out var folder, out var name)) return;
         if (Projects.Any(p => p.FolderPath.TrimEnd('\\', '/').Equals(folder, StringComparison.OrdinalIgnoreCase)))
         {
             ctx.Report(name, "ok", $"{folder} 已匯入");
@@ -285,8 +304,7 @@ public partial class MainViewModel
     // 匯入前端專案：旗標決定組別；不開 FrontendProjectDialog、無 package.json 不跳確認框直接失敗
     private async Task CliImportFrontendAsync(CliContext ctx, CliCommand command)
     {
-        var folder = Path.GetFullPath(command.Target!).TrimEnd('\\', '/');
-        var name = Path.GetFileName(folder);
+        if (!TryResolveImportFolder(ctx, command.Target!, out var folder, out var name)) return;
         if (!Directory.Exists(folder))
         {
             ctx.Report(name, "failed", $"資料夾不存在：{folder}");
