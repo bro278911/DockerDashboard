@@ -44,6 +44,7 @@ public class OperationLockTests : IDisposable
         try
         {
             await Vm.AllDownCommand.ExecuteAsync(null);
+            Assert.NotNull(intruder);
 
             Assert.Equal(2, _env._cli.DownCalls.Count);
             Assert.Empty(_env._cli.StopCalls);
@@ -87,6 +88,7 @@ public class OperationLockTests : IDisposable
         try
         {
             await Vm.ProjectDownCommand.ExecuteAsync(_env._alpha);
+            Assert.NotNull(intruder);
 
             Assert.Equal([_env._dirA], _env._cli.DownCalls);
             Assert.Empty(_env._cli.StopCalls);
@@ -114,6 +116,7 @@ public class OperationLockTests : IDisposable
         try
         {
             await Vm.ProjectUpCommand.ExecuteAsync(_env._alpha);
+            Assert.NotNull(intruder);
 
             Assert.Single(_env._cli.UpCalls);
             Assert.Empty(_env._cli.StopCalls);
@@ -141,6 +144,7 @@ public class OperationLockTests : IDisposable
         try
         {
             await Vm.StartServiceCommand.ExecuteAsync(_env._api);
+            Assert.NotNull(intruder);
 
             Assert.Single(_env._cli.UpCalls);
             Assert.Empty(_env._cli.StopCalls);
@@ -166,6 +170,7 @@ public class OperationLockTests : IDisposable
         try
         {
             await Vm.StartServiceCommand.ExecuteAsync(_env._api);
+            Assert.NotNull(intruder);
 
             Assert.Single(_env._cli.UpCalls);
             Assert.Empty(_env._cli.StopCalls);
@@ -194,6 +199,7 @@ public class OperationLockTests : IDisposable
         {
             await Vm.SelectProjectEnvironmentCommand.ExecuteAsync(
                 _env._alpha.EnvironmentChoices.First(c => c.Name == ProjectEnvironment.Production));
+            Assert.NotNull(intruder);
 
             Assert.Equal(ProjectEnvironment.Production, _env._alpha.SelectedEnvironment);
             Assert.Empty(_env._cli.StopCalls);
@@ -221,6 +227,7 @@ public class OperationLockTests : IDisposable
         {
             await Vm.SelectProjectEnvironmentCommand.ExecuteAsync(
                 _env._alpha.EnvironmentChoices.First(c => c.Name == ProjectEnvironment.Stage));
+            Assert.NotNull(intruder);
 
             Assert.Single(_env._cli.UpCalls);
             Assert.Empty(_env._cli.StopCalls);
@@ -243,6 +250,9 @@ public class OperationLockTests : IDisposable
             _ = Vm.OnFastDevSolutionChangedAsync(_env._dirB);
             return true;
         };
+        // 補跑必須在停止完成之後才 build：若確認期間沒持鎖，熱重載會當場開跑、搶在停止之前
+        var downsWhenBuilt = -1;
+        _env._build.OnBuild = () => downsWhenBuilt = _env._cli.DownCalls.Count;
         var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Vm.PropertyChanged += (_, e) =>
         {
@@ -255,6 +265,7 @@ public class OperationLockTests : IDisposable
         await idle.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal([_env._dirA], _env._cli.DownCalls);
+        Assert.Equal(1, downsWhenBuilt);
         Assert.True(Idle);
     }
 
@@ -385,7 +396,7 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
-    public async Task 離開Fast_Dev的迴圈全程持鎖_結束後放鎖()
+    public async Task 離開Fast_Dev的迴圈跑完所有目錄後放鎖()
     {
         await _env.MakeFastDevAsync(_env._api, "api-cid");
 
@@ -397,7 +408,7 @@ public class OperationLockTests : IDisposable
     }
 
     [Fact]
-    public async Task 手動熱重載逐目錄全程持鎖_結束後放鎖()
+    public async Task 手動熱重載跑完所有目錄後放鎖()
     {
         await _env.MakeFastDevAsync(_env._api, "api-cid");
         await _env.MakeFastDevAsync(_env._web, "web-cid");
