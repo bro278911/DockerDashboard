@@ -42,7 +42,7 @@ Write-Ok "Version: $version  Tag: $tag"
 
 # --- check tools ---
 Write-Step "Check required tools"
-$tools = @("gh", "vpk", "dotnet")
+$tools = if ($DryRun) { @("vpk", "dotnet") } else { @("git", "gh", "vpk", "dotnet") }
 foreach ($tool in $tools) {
     $found = Get-Command $tool -ErrorAction SilentlyContinue
     if (-not $found) {
@@ -51,41 +51,45 @@ foreach ($tool in $tools) {
     Write-Ok "$tool found"
 }
 
-# --- gh auth ---
-Write-Step "Check GitHub auth"
-$null = & gh auth status 2>&1
-if ($LASTEXITCODE -ne 0) {
-    Write-Info "Not logged in, running gh auth login..."
-    gh auth login
+# --- release guards (skipped in DryRun: a dry run only builds locally and must not touch git, GitHub or the csproj) ---
+if (-not $DryRun) {
+    # The tag is created at HEAD, so HEAD must be exactly the reviewed origin/main with nothing uncommitted
+    Write-Step "Check branch and working tree"
+    $branch = (git rev-parse --abbrev-ref HEAD).Trim()
+    if ($branch -ne "main") {
+        Write-Fail "Must release from main (current: $branch)"
+    }
+    if (git status --porcelain) {
+        Write-Fail "Working tree is not clean; commit or stash first"
+    }
+    git fetch origin main --quiet
     if ($LASTEXITCODE -ne 0) {
-        Write-Fail "GitHub login failed"
+        Write-Fail "git fetch origin main failed"
     }
-}
-Write-Ok "GitHub authenticated"
-
-# --- check tag ---
-Write-Step "Check if release tag exists"
-$null = & gh release view $tag 2>&1
-$tagExists = ($LASTEXITCODE -eq 0)
-if ($tagExists) {
-    Write-Host ""
-    Write-Host "   WARN: Release $tag already exists on GitHub" -ForegroundColor Yellow
-    Write-Host "   Enter a new version number (e.g. 1.0.1):" -ForegroundColor Cyan
-    $newVersion = Read-Host "   New version"
-    if (-not $newVersion) {
-        Write-Fail "Aborted: no version entered"
+    $headSha = (git rev-parse HEAD).Trim()
+    if ($headSha -ne (git rev-parse origin/main).Trim()) {
+        Write-Fail "HEAD is not origin/main; pull or push first"
     }
+    Write-Ok "main at $headSha, clean"
 
-    # update csproj
-    $csprojContent = Get-Content $csproj -Raw -Encoding UTF8
-    $csprojContent = $csprojContent -replace "<Version>$([regex]::Escape($version))</Version>", "<Version>$newVersion</Version>"
-    Set-Content $csproj -Value $csprojContent -Encoding UTF8 -NoNewline
-    Write-Ok "csproj updated: $version -> $newVersion"
+    # --- gh auth ---
+    Write-Step "Check GitHub auth"
+    $null = & gh auth status 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        Write-Info "Not logged in, running gh auth login..."
+        gh auth login
+        if ($LASTEXITCODE -ne 0) {
+            Write-Fail "GitHub login failed"
+        }
+    }
+    Write-Ok "GitHub authenticated"
 
-    $version = $newVersion
-    $tag = "v$version"
-    Write-Ok "New tag: $tag"
-} else {
+    # --- check tag ---
+    Write-Step "Check if release tag exists"
+    $null = & gh release view $tag 2>&1
+    if ($LASTEXITCODE -eq 0) {
+        Write-Fail "Release $tag already exists; bump <Version> in $csproj, commit and push to main first"
+    }
     Write-Ok "Tag $tag does not exist yet - ready to create"
 }
 
@@ -150,7 +154,7 @@ if (-not $Notes) {
 # --- create release ---
 Write-Step "Create GitHub Release $tag"
 $files = Get-ChildItem "Releases/" | Select-Object -ExpandProperty FullName
-& gh release create $tag @files --title $tag --notes $Notes
+& gh release create $tag @files --target $headSha --title $tag --notes $Notes
 if ($LASTEXITCODE -ne 0) {
     Write-Fail "gh release create failed"
 }
