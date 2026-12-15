@@ -1,4 +1,4 @@
-using System.IO;
+﻿using System.IO;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +12,7 @@ public class CliPipeTests
 
     private static string NewName() => "dd-test-" + Guid.NewGuid().ToString("N");
 
-    private static CliServer StartServer(string name, Func<string[], Task<(int ExitCode, string Output)>> handler)
+    private static CliServer StartServer(string name, Func<CliRequest, CancellationToken, Task<(int ExitCode, string Output)>> handler)
     {
         var server = new CliServer(name, handler, _ => { });
         Assert.True(server.Start());
@@ -24,13 +24,13 @@ public class CliPipeTests
     {
         var name = NewName();
         string[]? received = null;
-        using var server = StartServer(name, args =>
+        using var server = StartServer(name, (req, _) =>
         {
-            received = args;
+            received = req.Args;
             return Task.FromResult((7, "第一行\n第二行 \"引號\""));
         });
 
-        var (exitCode, output) = await CliPipe.SendAsync(name, ["up", "我的 專案"], CancellationToken.None)
+        var (exitCode, output) = await CliPipe.SendAsync(name, ["up", "我的 專案"], null, CancellationToken.None)
             .WaitAsync(HangGuard);
 
         Assert.Equal(["up", "我的 專案"], received!);
@@ -41,7 +41,7 @@ public class CliPipeTests
     [Fact]
     public async Task 沒有伺服器時回3與未執行訊息()
     {
-        var (exitCode, output) = await CliPipe.SendAsync(NewName(), ["status"], CancellationToken.None)
+        var (exitCode, output) = await CliPipe.SendAsync(NewName(), ["status"], null, CancellationToken.None)
             .WaitAsync(HangGuard);
 
         Assert.Equal(CliExitCode.NotRunning, exitCode);
@@ -54,20 +54,20 @@ public class CliPipeTests
         var name = NewName();
         var firstArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var firstGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var server = StartServer(name, async args =>
+        using var server = StartServer(name, async (req, _) =>
         {
-            if (args[0] == "first")
+            if (req.Args[0] == "first")
             {
                 firstArrived.SetResult();
                 await firstGate.Task;
             }
-            return (0, args[0]);
+            return (0, req.Args[0]);
         });
 
-        var first = CliPipe.SendAsync(name, ["first"], CancellationToken.None);
+        var first = CliPipe.SendAsync(name, ["first"], null, CancellationToken.None);
         await firstArrived.Task.WaitAsync(HangGuard);
 
-        var second = await CliPipe.SendAsync(name, ["second"], CancellationToken.None).WaitAsync(HangGuard);
+        var second = await CliPipe.SendAsync(name, ["second"], null, CancellationToken.None).WaitAsync(HangGuard);
         Assert.Equal((0, "second"), second);
         Assert.False(first.IsCompleted);
 
@@ -79,12 +79,12 @@ public class CliPipeTests
     public async Task handler拋例外時回1且伺服器繼續服務下一個請求()
     {
         var name = NewName();
-        using var server = StartServer(name, args => args[0] == "boom"
+        using var server = StartServer(name, (req, _) => req.Args[0] == "boom"
             ? throw new InvalidOperationException("爆了")
             : Task.FromResult((0, "ok")));
 
-        var failed = await CliPipe.SendAsync(name, ["boom"], CancellationToken.None).WaitAsync(HangGuard);
-        var next = await CliPipe.SendAsync(name, ["fine"], CancellationToken.None).WaitAsync(HangGuard);
+        var failed = await CliPipe.SendAsync(name, ["boom"], null, CancellationToken.None).WaitAsync(HangGuard);
+        var next = await CliPipe.SendAsync(name, ["fine"], null, CancellationToken.None).WaitAsync(HangGuard);
 
         Assert.Equal((1, "爆了"), failed);
         Assert.Equal((0, "ok"), next);
@@ -96,24 +96,24 @@ public class CliPipeTests
         var name = NewName();
         var slowArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var slowGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var server = StartServer(name, async args =>
+        using var server = StartServer(name, async (req, _) =>
         {
-            if (args[0] == "slow")
+            if (req.Args[0] == "slow")
             {
                 slowArrived.SetResult();
                 await slowGate.Task;
             }
-            return (0, args[0]);
+            return (0, req.Args[0]);
         });
 
         using var cts = new CancellationTokenSource();
-        var slow = CliPipe.SendAsync(name, ["slow"], cts.Token);
+        var slow = CliPipe.SendAsync(name, ["slow"], null, cts.Token);
         await slowArrived.Task.WaitAsync(HangGuard);
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => slow.WaitAsync(HangGuard));
 
         slowGate.SetResult();
-        var next = await CliPipe.SendAsync(name, ["next"], CancellationToken.None).WaitAsync(HangGuard);
+        var next = await CliPipe.SendAsync(name, ["next"], null, CancellationToken.None).WaitAsync(HangGuard);
 
         Assert.Equal((0, "next"), next);
     }
@@ -124,14 +124,14 @@ public class CliPipeTests
         var name = NewName();
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var neverReleased = new TaskCompletionSource();
-        var server = StartServer(name, async _ =>
+        var server = StartServer(name, async (_, _) =>
         {
             arrived.SetResult();
             await neverReleased.Task;
             return (0, "不會到這裡");
         });
 
-        var waiting = CliPipe.SendAsync(name, ["status"], CancellationToken.None);
+        var waiting = CliPipe.SendAsync(name, ["status"], null, CancellationToken.None);
         await arrived.Task.WaitAsync(HangGuard);
         server.Dispose();
 
@@ -149,7 +149,7 @@ public class CliPipeTests
             PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         var connected = server.WaitForConnectionAsync();
 
-        var sending = CliPipe.SendAsync(name, ["status"], CancellationToken.None, time);
+        var sending = CliPipe.SendAsync(name, ["status"], null, CancellationToken.None, time);
         await connected.WaitAsync(HangGuard);
         using var reader = new StreamReader(server, new UTF8Encoding(false), leaveOpen: true);
         await reader.ReadLineAsync().WaitAsync(HangGuard);
@@ -168,14 +168,14 @@ public class CliPipeTests
         var time = new ManualTime();
         var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var server = StartServer(name, async args =>
+        using var server = StartServer(name, async (req, _) =>
         {
             arrived.SetResult();
             await gate.Task;
             return (0, "完成");
         });
 
-        var sending = CliPipe.SendAsync(name, ["up"], CancellationToken.None, time);
+        var sending = CliPipe.SendAsync(name, ["up"], null, CancellationToken.None, time);
         await arrived.Task.WaitAsync(HangGuard);
         // 收到受理後計時器即被釋放；之後時間再怎麼走都不會逾時
         await time.TimerDisposed.Task.WaitAsync(HangGuard);
@@ -184,6 +184,110 @@ public class CliPipeTests
 
         gate.SetResult();
         Assert.Equal((0, "完成"), await sending.WaitAsync(HangGuard));
+    }
+
+    [Fact]
+    public async Task owner會傳到handler()
+    {
+        var name = NewName();
+        string? owner = "未設定";
+        using var server = StartServer(name, (req, _) =>
+        {
+            owner = req.Owner;
+            return Task.FromResult((0, "ok"));
+        });
+
+        await CliPipe.SendAsync(name, ["status"], "S1", CancellationToken.None).WaitAsync(HangGuard);
+
+        Assert.Equal("S1", owner);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task 未帶或空owner時handler收到null(string? sent)
+    {
+        var name = NewName();
+        string? owner = "未設定";
+        using var server = StartServer(name, (req, _) =>
+        {
+            owner = req.Owner;
+            return Task.FromResult((0, "ok"));
+        });
+
+        await CliPipe.SendAsync(name, ["status"], sent, CancellationToken.None).WaitAsync(HangGuard);
+
+        Assert.Null(owner);
+    }
+
+    [Theory]
+    [InlineData("{\"args\":[],\"owner\":5}")]
+    [InlineData("{\"args\":[],\"owner\":null}")]
+    [InlineData("{\"args\":[],\"owner\":[\"x\"]}")]
+    public async Task owner不是字串時回64(string request)
+    {
+        var name = NewName();
+        using var server = StartServer(name, (_, _) => Task.FromResult((0, "不該被呼叫")));
+
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut,
+            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        await client.ConnectAsync((int)HangGuard.TotalMilliseconds);
+        var utf8 = new UTF8Encoding(false);
+        await using var writer = new StreamWriter(client, utf8, leaveOpen: true) { AutoFlush = true };
+        using var reader = new StreamReader(client, utf8, leaveOpen: true);
+        await writer.WriteLineAsync(request);
+        var reply = await reader.ReadLineAsync().WaitAsync(HangGuard);
+
+        using var doc = JsonDocument.Parse(reply!);
+        Assert.Equal(CliExitCode.Usage, doc.RootElement.GetProperty("exitCode").GetInt32());
+        Assert.Contains("owner", doc.RootElement.GetProperty("output").GetString());
+    }
+
+    [Fact]
+    public async Task 用戶端斷線時handler的ct被取消()
+    {
+        var name = NewName();
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = StartServer(name, async (_, ct) =>
+        {
+            arrived.SetResult();
+            try
+            {
+                await Task.Delay(Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled.TrySetResult();
+            }
+            return (1, "已取消");
+        });
+
+        using var cts = new CancellationTokenSource();
+        var sending = CliPipe.SendAsync(name, ["up"], null, cts.Token);
+        await arrived.Task.WaitAsync(HangGuard);
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sending.WaitAsync(HangGuard));
+
+        await cancelled.Task.WaitAsync(HangGuard);
+    }
+
+    [Fact]
+    public async Task handler正常結束時ct不被取消且回應照常送達()
+    {
+        var name = NewName();
+        var wasCancelled = true;
+        using var server = StartServer(name, async (_, ct) =>
+        {
+            await Task.Yield();
+            wasCancelled = ct.IsCancellationRequested;
+            return (0, "ok");
+        });
+
+        var result = await CliPipe.SendAsync(name, ["status"], null, CancellationToken.None).WaitAsync(HangGuard);
+
+        Assert.Equal((0, "ok"), result);
+        Assert.False(wasCancelled);
     }
 
     // 手動推進的時鐘：只支援 CancellationTokenSource 逾時用到的單次計時器
@@ -226,8 +330,8 @@ public class CliPipeTests
     {
         var name = NewName();
         var warnings = new List<string>();
-        using var first = new CliServer(name, _ => Task.FromResult((0, "")), warnings.Add);
-        using var second = new CliServer(name, _ => Task.FromResult((0, "")), warnings.Add);
+        using var first = new CliServer(name, (_, _) => Task.FromResult((0, "")), warnings.Add);
+        using var second = new CliServer(name, (_, _) => Task.FromResult((0, "")), warnings.Add);
 
         Assert.True(first.Start());
         Assert.False(second.Start());
@@ -239,7 +343,7 @@ public class CliPipeTests
     public async Task 非JSON的請求回64()
     {
         var name = NewName();
-        using var server = StartServer(name, _ => Task.FromResult((0, "不該被呼叫")));
+        using var server = StartServer(name, (_, _) => Task.FromResult((0, "不該被呼叫")));
 
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -265,7 +369,7 @@ public class CliPipeTests
     public async Task 合法JSON但不是帶args字串陣列的物件時回64(string request)
     {
         var name = NewName();
-        using var server = StartServer(name, _ => Task.FromResult((0, "不該被呼叫")));
+        using var server = StartServer(name, (_, _) => Task.FromResult((0, "不該被呼叫")));
 
         using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);

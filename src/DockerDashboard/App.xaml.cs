@@ -73,7 +73,7 @@ public partial class App : System.Windows.Application
         services.AddSingleton(sp =>
         {
             var vm = sp.GetRequiredService<MainViewModel>();
-            return new CliServer(CliPipe.DefaultName, args => HandleCliAsync(vm, args),
+            return new CliServer(CliPipe.DefaultName, (req, ct) => HandleCliAsync(vm, req.Args),
                 message => vm.AppendLog(message));
         });
     }
