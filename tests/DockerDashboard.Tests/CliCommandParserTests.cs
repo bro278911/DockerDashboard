@@ -103,4 +103,85 @@ public class CliCommandParserTests
     {
         Assert.Null(Parse(line).UsageError);
     }
+
+    [Theory]
+    [InlineData("lease take", CliCommandKind.LeaseTake, null)]
+    [InlineData("lease release", CliCommandKind.LeaseRelease, null)]
+    [InlineData("lease status", CliCommandKind.LeaseStatus, null)]
+    [InlineData("import D:/work/Meso", CliCommandKind.Import, "D:/work/Meso")]
+    [InlineData("remove Meso", CliCommandKind.Remove, "Meso")]
+    [InlineData("frontend remove Strato-B", CliCommandKind.FrontendRemove, "Strato-B")]
+    public void 佔用匯入與移除指令解析出種類與目標(string line, CliCommandKind kind, string? target)
+    {
+        var result = Parse(line);
+
+        Assert.Null(result.UsageError);
+        Assert.Equal(kind, result.Command!.Kind);
+        Assert.Equal(target, result.Command.Target);
+        Assert.Null(result.Command.Value);
+    }
+
+    [Fact]
+    public void lease_take加wait時旗標存入Flags()
+    {
+        var result = Parse("lease take --wait");
+
+        Assert.Null(result.UsageError);
+        Assert.Equal(new[] { "--wait" }, result.Command!.Flags);
+    }
+
+    [Theory]
+    [InlineData("frontend import D:/work/S --internal", "--internal")]
+    [InlineData("frontend import D:/work/S --external", "--external")]
+    public void frontend_import解析路徑並把組別存入Flags(string line, string group)
+    {
+        var result = Parse(line);
+
+        Assert.Null(result.UsageError);
+        Assert.Equal(CliCommandKind.FrontendImport, result.Command!.Kind);
+        Assert.Equal("D:/work/S", result.Command.Target);
+        Assert.Equal(new[] { group }, result.Command.Flags);
+    }
+
+    [Fact]
+    public void 路徑含空白時原樣保留為Target()
+    {
+        var result = CliCommandParser.Parse(["import", @"D:\a b\c"]);
+
+        Assert.Null(result.UsageError);
+        Assert.Equal(@"D:\a b\c", result.Command!.Target);
+    }
+
+    [Theory]
+    [InlineData("lease")]
+    [InlineData("lease foo")]
+    [InlineData("lease release extra")]
+    [InlineData("lease status extra")]
+    [InlineData("lease take extra")]
+    [InlineData("lease release --wait")]
+    [InlineData("frontend import x")]
+    [InlineData("frontend import x --internal --external")]
+    [InlineData("frontend import --internal")]
+    [InlineData("import")]
+    [InlineData("import a b")]
+    [InlineData("import a --internal")]
+    [InlineData("remove")]
+    [InlineData("remove a b")]
+    [InlineData("frontend remove")]
+    [InlineData("frontend remove a --internal")]
+    public void 佔用匯入與移除指令的錯誤用法回傳UsageError(string line)
+    {
+        var result = Parse(line);
+
+        Assert.Null(result.Command);
+        Assert.False(string.IsNullOrWhiteSpace(result.UsageError));
+    }
+
+    [Fact]
+    public void 說明文字列出新指令旗標與環境變數()
+    {
+        foreach (var token in new[] { "dd lease take", "dd lease release", "dd lease status", "dd import", "dd remove",
+                     "dd frontend import", "dd frontend remove", "--wait", "--internal", "--external", "環境變數：", "DD_OWNER" })
+            Assert.Contains(token, CliCommandParser.HelpText);
+    }
 }

@@ -1,5 +1,8 @@
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
 using Application = System.Windows.Application;
 using System.Windows.Interop;
 using DockerDashboard.Cli;
@@ -11,6 +14,47 @@ namespace DockerDashboard.ViewModels;
 // CLI 來源的確認點改道：GUI 照舊跳框，CLI 記拒絕與建議、不跳框
 public partial class MainViewModel
 {
+    // 主視窗的 CLI 佔用標籤；無持有者為 null（XAML 整塊隱藏）
+    [ObservableProperty]
+    private string? _cliLeaseLabel;
+
+    // Changed 可能來自任何執行緒且不帶狀態：重讀快照並切回 UI 執行緒；沒有 Dispatcher（測試）就同步更新
+    private void OnCliLeaseChanged()
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.CheckAccess()) RefreshCliLeaseLabel();
+        else dispatcher.InvokeAsync(RefreshCliLeaseLabel);
+    }
+
+    private void RefreshCliLeaseLabel()
+    {
+        var snapshot = _cliLease.Snapshot();
+        if (snapshot.Holder is not { } holder)
+        {
+            CliLeaseLabel = null;
+            return;
+        }
+
+        var label = $"CLI 佔用：{holder.Owner}（到 {holder.ExpiresAt.ToLocalTime():HH:mm}）";
+        CliLeaseLabel = snapshot.Queue.Count > 0 ? $"{label}，排隊 {snapshot.Queue.Count}" : label;
+    }
+
+    // GUI 專屬確認（CLI 打不到），不經 ConfirmOrReject
+    internal Func<string, bool> ConfirmForceReleaseCliLease { get; set; } = message =>
+        System.Windows.MessageBox.Show(message, "強制解除 CLI 佔用",
+            System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning)
+        == System.Windows.MessageBoxResult.Yes;
+
+    [RelayCommand]
+    private void ForceReleaseCliLease()
+    {
+        var holder = _cliLease.Snapshot().Holder;
+        if (holder == null) return;
+        if (!ConfirmForceReleaseCliLease($"要強制解除「{holder.Owner}」的 CLI 佔用嗎？對方的後續寫入指令會被拒絕。")) return;
+        // 只解除使用者確認時看到的那位；確認期間換人就不動
+        _cliLease.ForceRelease(holder.Owner);
+    }
+
     // GUI 來源：執行 askGui；CLI 來源：帶 requiredFlag 即放行，否則記拒絕並回 false
     internal bool ConfirmOrReject(CliConflict conflict, string message, string? requiredFlag,
         Func<bool> askGui, params CliSuggestion[] fixes)
@@ -113,8 +157,20 @@ public partial class MainViewModel
                     await PullBackendAsync(gitProject);
                 break;
             case CliCommandKind.FrontendStart or CliCommandKind.FrontendStop
-                or CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch:
+                or CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch
+                or CliCommandKind.FrontendRemove:
                 await DispatchFrontendCliAsync(ctx, command);
+                break;
+            case CliCommandKind.Import:
+                await CliImportAsync(ctx, command.Target!);
+                break;
+            case CliCommandKind.FrontendImport:
+                await CliImportFrontendAsync(ctx, command);
+                break;
+            case CliCommandKind.Remove:
+                var removeTarget = CliTargetResolver.Project(Projects, command.Target!);
+                if (removeTarget.Error != null) ctx.Usage(removeTarget.Error);
+                else await CliRemoveAsync(ctx, removeTarget.Value!);
                 break;
             case CliCommandKind.Status:
                 ReportStatusForCli(ctx);
@@ -159,6 +215,18 @@ public partial class MainViewModel
             case CliCommandKind.FrontendStop:
                 await StopFrontendAsync(project);
                 break;
+            case CliCommandKind.FrontendRemove:
+                if (project.IsDevRunning || _frontendProcesses.IsDevActive(project))
+                    ctx.Reject(CliConflict.FrontendRunning, $"前端專案「{project.Name}」的 dev server 執行中", null,
+                        new CliSuggestion($"dd frontend stop {project.Name}", "先停掉，再重下原指令"));
+                else if (project.IsStarting || project.IsGitBusy || project.IsOneShotRunning)
+                    RejectFrontendBusyForCli(project);
+                else
+                {
+                    await RemoveFrontendProjectAsync(project);
+                    ctx.Report(project.Name, "ok", $"已移除前端專案 {project.Name}");
+                }
+                break;
             case CliCommandKind.FrontendPull or CliCommandKind.FrontendBranch:
                 if (!project.IsGitRepo)
                     ctx.Report(project.Name, "failed", $"{project.Name} 不是 git 專案");
@@ -168,6 +236,119 @@ public partial class MainViewModel
                     await PullFrontendAsync(project);
                 break;
         }
+    }
+
+    // GUI 工作目錄是 %LOCALAPPDATA%，不是 dd 呼叫端所在資料夾，相對路徑會解析到錯的地方，故一律要求絕對路徑
+    private static bool TryResolveImportFolder(CliContext ctx, string path, out string folder, out string name)
+    {
+        folder = name = string.Empty;
+        if (!Path.IsPathFullyQualified(path))
+        {
+            ctx.Usage("請用絕對路徑（dd 不會用你目前所在的資料夾解析相對路徑）");
+            return false;
+        }
+
+        folder = Path.GetFullPath(path).TrimEnd('\\', '/');
+        name = Path.GetFileName(folder);
+        if (name.Length == 0)
+        {
+            ctx.Usage($"無法從路徑取得專案名稱：{path}");
+            return false;
+        }
+        return true;
+    }
+
+    // 匯入後端專案：路徑去尾端分隔符後與既有 FolderPath 以 OrdinalIgnoreCase 比對
+    private async Task CliImportAsync(CliContext ctx, string path)
+    {
+        if (!TryResolveImportFolder(ctx, path, out var folder, out var name)) return;
+        if (Projects.Any(p => p.FolderPath.TrimEnd('\\', '/').Equals(folder, StringComparison.OrdinalIgnoreCase)))
+        {
+            ctx.Report(name, "ok", $"{folder} 已匯入");
+            return;
+        }
+
+        var error = await AddProjectFromFolderAsync(folder);
+        if (error != null)
+        {
+            AppendLog($"[{DateTime.Now:HH:mm:ss}] ⚠ 未匯入 {folder}：{error}");
+            ctx.Report(name, "failed", $"未匯入 {folder}：{error}");
+            return;
+        }
+
+        RemoveRecentFolder(folder);
+        await SaveSettingsAsync();
+        StatusMessage = $"已匯入 {name}";
+        ctx.Report(name, "ok", $"已匯入 {folder}");
+    }
+
+    // 移除後端專案：RemoveProjectAsync 會先停在跑的服務（Docker 可用時），其內只有忙碌時靜默返回，故先擋忙碌
+    private async Task CliRemoveAsync(CliContext ctx, DockerProject project)
+    {
+        if (IsBusy)
+        {
+            RejectBusyForCli();
+            return;
+        }
+
+        await RemoveProjectAsync(project);
+        if (Projects.Contains(project))
+        {
+            ctx.Report(project.Name, "failed", $"未能移除 {project.Name}");
+            return;
+        }
+
+        await SaveSettingsAsync();
+        ctx.Report(project.Name, "ok", $"已移除 {project.Name}");
+    }
+
+    // 匯入前端專案：旗標決定組別；不開 FrontendProjectDialog、無 package.json 不跳確認框直接失敗
+    private async Task CliImportFrontendAsync(CliContext ctx, CliCommand command)
+    {
+        if (!TryResolveImportFolder(ctx, command.Target!, out var folder, out var name)) return;
+        if (!Directory.Exists(folder))
+        {
+            ctx.Report(name, "failed", $"資料夾不存在：{folder}");
+            return;
+        }
+
+        var all = InternalProjects.Concat(ExternalProjects).ToList();
+        if (all.Any(p => p.FolderPath.TrimEnd('\\', '/').Equals(folder, StringComparison.OrdinalIgnoreCase)))
+        {
+            ctx.Report(name, "ok", $"{folder} 已匯入");
+            return;
+        }
+
+        var clash = all.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (clash != null)
+        {
+            ctx.Reject(CliConflict.Other, $"已有同名前端專案「{clash.Name}」：{clash.FolderPath}", null,
+                new CliSuggestion(null, "換一個資料夾名稱，或先 dd frontend remove 既有專案"));
+            return;
+        }
+
+        if (!File.Exists(Path.Combine(folder, "package.json")))
+        {
+            ctx.Report(name, "failed", $"{folder} 找不到 package.json");
+            return;
+        }
+
+        var group = command.Flags.Contains("--internal") ? FrontendGroup.Internal : FrontendGroup.External;
+        var project = new FrontendProject { Name = name, FolderPath = folder, Group = group };
+        var template = ProjectsOf(group).FirstOrDefault();
+        if (template != null)
+        {
+            project.DevCommand = template.DevCommand;
+            project.InstallCommand = template.InstallCommand;
+            project.TestCommand = template.TestCommand;
+            project.E2eCommand = template.E2eCommand;
+        }
+        await LoadNewFrontendGitInfoAsync(project);
+
+        ProjectsOf(group).Add(project);
+        await SaveSettingsAsync();
+        StatusMessage = $"✅ 已加入前端專案 {name}";
+        ctx.Report(name, "ok", $"已匯入前端專案 {name}（{group}）");
     }
 
     // 前端切分支：與 CliSwitchBranchAsync 同規則；兩個確認點都先判定再決定中止，回應才列得出全部衝突
@@ -277,7 +458,9 @@ public partial class MainViewModel
         var operation = IsOperating ? StatusMessage : null;
         var frontends = InternalProjects.Concat(ExternalProjects).ToList();
 
-        var lines = new List<string>();
+        var lease = _cliLease.Snapshot();
+        var lines = new List<string> { CliLeaseReport.StatusLine(lease) };
+        if (lease.Queue.Count > 0) lines.Add(CliLeaseReport.QueueLine(lease));
         if (operation != null) lines.Add($"進行中：{operation}");
         foreach (var project in Projects)
         {
@@ -290,6 +473,7 @@ public partial class MainViewModel
 
         ctx.Succeed(string.Join('\n', lines), new
         {
+            lease = CliLeaseReport.Data(lease),
             operation,
             projects = Projects.Select(p => new
             {

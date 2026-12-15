@@ -531,19 +531,7 @@ public partial class MainViewModel
             Name = System.IO.Path.GetFileName(folder.TrimEnd('\\', '/')),
             FolderPath = folder,
         };
-        project.IsGitRepo = _gitService.IsGitRepository(folder);
-        if (project.IsGitRepo)
-        {
-            try
-            {
-                project.CurrentBranch = await _gitService.GetCurrentBranchAsync(folder);
-                project.IsDirty = await _gitService.IsDirtyAsync(folder);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[Frontend] 讀取 {folder} 分支失敗: {ex.Message}");
-            }
-        }
+        await LoadNewFrontendGitInfoAsync(project);
 
         var editor = new Views.FrontendProjectDialog(project)
         {
@@ -554,6 +542,23 @@ public partial class MainViewModel
         ProjectsOf(project.Group).Add(project);
         await SaveSettingsAsync();
         StatusMessage = $"✅ 已加入前端專案 {project.Name}";
+    }
+
+    // 新加入的前端專案：讀 git 狀態與目前分支（GUI 加入與 dd frontend import 共用）
+    private async Task LoadNewFrontendGitInfoAsync(FrontendProject project)
+    {
+        var folder = project.FolderPath;
+        project.IsGitRepo = _gitService.IsGitRepository(folder);
+        if (!project.IsGitRepo) return;
+        try
+        {
+            project.CurrentBranch = await _gitService.GetCurrentBranchAsync(folder);
+            project.IsDirty = await _gitService.IsDirtyAsync(folder);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[Frontend] 讀取 {folder} 分支失敗: {ex.Message}");
+        }
     }
 
     [RelayCommand]

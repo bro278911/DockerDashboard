@@ -269,6 +269,16 @@
                                FontWeight="SemiBold" Foreground="White" VerticalAlignment="Center" />
                 </Border>
 
+                <!-- CLI 佔用中（CliLeaseLabel 非 null）：顯示佔用者與強制解除 -->
+                <StackPanel Orientation="Horizontal" Margin="12,0,0,0" VerticalAlignment="Center"
+                            Visibility="{Binding CliLeaseLabel, Converter={StaticResource BoolToVisibilityConverter}}">
+                    <TextBlock Text="{Binding CliLeaseLabel}" VerticalAlignment="Center" Foreground="#FB8C00" />
+                    <Button Style="{StaticResource MaterialDesignFlatButton}"
+                            Command="{Binding ForceReleaseCliLeaseCommand}"
+                            Content="強制解除" Margin="4,0,0,0"
+                            ToolTip="強制結束目前的 CLI 佔用，交棒給排隊者" />
+                </StackPanel>
+
                 <!-- 操作中指示器 + 取消按鈕 -->
                 <ProgressBar Style="{StaticResource MaterialDesignCircularProgressBar}"
                              IsIndeterminate="True"

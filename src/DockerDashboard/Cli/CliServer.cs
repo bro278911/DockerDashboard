@@ -10,14 +10,14 @@ namespace DockerDashboard.Cli;
 public sealed class CliServer : IDisposable
 {
     private readonly string _pipeName;
-    private readonly Func<string[], Task<(int ExitCode, string Output)>> _handler;
+    private readonly Func<CliRequest, CancellationToken, Task<(int ExitCode, string Output)>> _handler;
     private readonly Action<string> _logWarning;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _lock = new();
     private readonly HashSet<NamedPipeServerStream> _pipes = [];
     private bool _disposed;
 
-    public CliServer(string pipeName, Func<string[], Task<(int ExitCode, string Output)>> handler, Action<string> logWarning)
+    public CliServer(string pipeName, Func<CliRequest, CancellationToken, Task<(int ExitCode, string Output)>> handler, Action<string> logWarning)
     {
         _pipeName = pipeName;
         _handler = handler;
@@ -141,7 +141,7 @@ public sealed class CliServer : IDisposable
             var line = await reader.ReadLineAsync();
             if (line is null) return;
 
-            var (exitCode, output) = await HandleAsync(line, () => writer.WriteLineAsync(CliPipe.AcceptedLine));
+            var (exitCode, output) = await HandleAsync(pipe, line, () => writer.WriteLineAsync(CliPipe.AcceptedLine));
             await writer.WriteLineAsync(JsonSerializer.Serialize(new { exitCode, output }));
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -155,9 +155,11 @@ public sealed class CliServer : IDisposable
     }
 
     // accept 在請求合法、交給 handler 之前呼叫：讓用戶端知道程式還活著，之後不再限時
-    private async Task<(int ExitCode, string Output)> HandleAsync(string requestLine, Func<Task> accept)
+    private async Task<(int ExitCode, string Output)> HandleAsync(
+        NamedPipeServerStream pipe, string requestLine, Func<Task> accept)
     {
         string[] args;
+        string? owner = null;
         try
         {
             using var doc = JsonDocument.Parse(requestLine);
@@ -167,6 +169,13 @@ public sealed class CliServer : IDisposable
                 || argsElement.EnumerateArray().Any(a => a.ValueKind != JsonValueKind.String))
                 return (CliPipe.UsageExitCode, "請求缺少 args 字串陣列");
             args = [.. argsElement.EnumerateArray().Select(a => a.GetString()!)];
+
+            if (doc.RootElement.TryGetProperty("owner", out var ownerElement))
+            {
+                if (ownerElement.ValueKind != JsonValueKind.String)
+                    return (CliPipe.UsageExitCode, "請求的 owner 必須是字串");
+                owner = ownerElement.GetString() is { Length: > 0 } s ? s : null;
+            }
         }
         catch (JsonException)
         {
@@ -174,13 +183,52 @@ public sealed class CliServer : IDisposable
         }
 
         await accept();
+
+        // 用戶端送完請求行後不會再送任何資料，所以背景讀到任何結果（EOF 或例外）都代表斷線
+        using var handlerCts = CancellationTokenSource.CreateLinkedTokenSource(_cts.Token);
+        using var watchCts = new CancellationTokenSource();
+        var watch = WatchDisconnectAsync(pipe, handlerCts, watchCts.Token);
         try
         {
-            return await _handler(args);
+            return await _handler(new CliRequest(args, owner), handlerCts.Token);
         }
         catch (Exception ex)
         {
             return (1, ex.Message);
+        }
+        finally
+        {
+            // 先停掉背景讀取並等它結束，才能放掉 handlerCts，也避免之後寫回應時與讀取互相干擾
+            await watchCts.CancelAsync();
+            await watch;
+        }
+    }
+
+    private async Task WatchDisconnectAsync(
+        NamedPipeServerStream pipe, CancellationTokenSource handlerCts, CancellationToken stop)
+    {
+        try
+        {
+            _ = await pipe.ReadAsync(new byte[1], stop);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            // 斷線或伺服器關閉：視同用戶端離開
+        }
+
+        // handlerCts 在 watch 結束前不會被釋放（見 HandleAsync 的 finally）。
+        // 取消回呼（例如 CliLease 的 Changed 處理常式）拋例外時只記警告，不能蓋掉 handler 的結果
+        try
+        {
+            await handlerCts.CancelAsync();
+        }
+        catch (Exception ex)
+        {
+            _logWarning($"[{DateTime.Now:HH:mm:ss}] ⚠ CLI 取消回呼拋例外：{ex.Message}");
         }
     }
 }

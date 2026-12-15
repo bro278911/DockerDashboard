@@ -107,7 +107,13 @@ MainWindow
 - **`CliScope`**：以 `AsyncLocal<CliContext?>` 標記「這條呼叫鏈來自 CLI」，GUI 來源為 null；不用 `MainViewModel` 上的欄位，因為前端指令不經後端忙碌鎖，GUI 與 CLI 的操作可以交錯。`CliContext` 收集該次指令的拒絕、逐項結果與建議，最後轉成 `CliResponse`。要讓後續工作以 GUI 來源執行用 `CliScope.Suppress()`。
 - **慣例：新增會跳框的確認點必須經 `MainViewModel.ConfirmOrReject(conflict, message, requiredFlag, askGui, fixes)`**。GUI 來源執行 `askGui`（照舊跳框）；CLI 來源帶 `requiredFlag` 即放行，否則記下拒絕與建議、回 false，不跳框。直接呼叫 `MessageBox.Show` 而不經它，CLI 路徑經過時 GUI 會卡在對話框等人按。
 - exit code 見 `CliExitCode`：0 成功、1 失敗或被取消、2 因衝突被拒絕、3 連不上 GUI、64 用法錯誤。
-- 主視窗被模態對話框擋住時（`IsModalDialogOpen`）除 `help` 外的 CLI 指令（含 `status`）直接拒絕。
+- 主視窗被模態對話框擋住時（`IsModalDialogOpen`）除 `help` 外的 CLI 指令（含 `status`）直接拒絕。例外：`lease take|release|status` 與佔用檢查在 Dispatcher 之外處理（`App.RouteCliAsync`），不受對話框與忙碌檢查影響。
+- **佔用（`CliLease`）**：全機單一持有者＋FIFO 排隊，只存記憶體（重開 GUI 即清空）。取得／續約都把到期時間重設為 `Duration`（2 小時），逾時由計時器自動交棒給佇列下一位；同一 owner 重複排隊共用一筆佇列項目。所有狀態由單一 lock 保護。GUI 操作不受佔用限制，主視窗顯示佔用狀態並可「強制解除」（`MainViewModel.ForceReleaseCliLease`，會先確認，`CliLease.ForceRelease(expectedOwner)` 只在持有者仍是確認時看到的那位才解除）。lease 操作（`TryTake`／`TakeWaitAsync`／`Release`）一律回傳鎖內判定當下的持有者，路由層不得再另讀 `Snapshot()`（會與釋放／到期競態）。
+- **身分**：`dd.exe` 讀環境變數 `DD_OWNER` 放進請求 JSON 的 `owner` 欄位（空值不寫入）；伺服器端 `owner` 必須是字串。`lease take|release` 未帶 owner 回 exit code 64；寫入指令未帶 owner 時，只有「無人佔用」才放行。
+- **寫入指令 vs 不檢查**：需佔用檢查的清單是 `App.IsWriteCommand`（up／down／service *／pull／branch／env／frontend start|stop|pull|branch|import|remove／import／remove／cancel）；`status`、`help`、`lease *` 不檢查。`cancel` 列入是為了不讓非持有者中斷持有者的操作（GUI 的取消不受限）。持有者本人通過檢查時順便續約；被他人佔用回 exit code 2（`CliLeaseReport.HeldByOther`）。新增寫入類 `CliCommandKind` 必須加進該清單。
+- **斷線偵測**：`CliServer` 在請求行之後起背景讀取，用戶端送完請求行後**不得再送任何資料**——伺服器讀到任何結果（EOF、例外或資料）都視為斷線並取消 handler 的 `CancellationToken`，讓 `lease take --wait` 的排隊項目出隊。此為通訊協定假設，改 `dd.exe` 傳輸時不可破壞。
+- **匯入／移除**：`dd import <路徑>` 與 `dd frontend import` 的路徑須為絕對路徑（GUI 工作目錄是 %LOCALAPPDATA%，相對路徑回 64），無法取得資料夾名稱（如 `C:\`）也回 64；路徑正規化後以 OrdinalIgnoreCase 比對既有 `FolderPath`，已匯入視為 ok；成功後自 recent 清單移除並存設定。`dd remove <專案>` 忙碌時拒絕（`RemoveProjectAsync` 忙碌會靜默返回）、會先停在跑的服務。`dd frontend import <路徑> --internal|--external` 須且僅能指定一個組別旗標，不跳 `FrontendProjectDialog`；資料夾不存在、同名專案（拒絕）、無 `package.json` 都不跳框直接失敗／拒絕。`dd frontend remove <前端>` 在 dev server 執行中或專案忙碌時拒絕。
+- **`CliLease.Changed`**：不帶狀態，且可能在任意執行緒（含計時器執行緒）於鎖外觸發；訂閱端須重讀 `Snapshot()` 並回 Dispatcher 更新 UI（參考 `MainViewModel.OnCliLeaseChanged`）。
 
 ## 重要慣例
 

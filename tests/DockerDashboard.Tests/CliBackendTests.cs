@@ -4,6 +4,7 @@ using DockerDashboard.Cli;
 using DockerDashboard.Models;
 using DockerDashboard.Services;
 using DockerDashboard.ViewModels;
+using Microsoft.Extensions.Time.Testing;
 
 namespace DockerDashboard.Tests;
 
@@ -18,7 +19,9 @@ public class CliBackendTests : IDisposable
     internal readonly FakeGit _git = new();
     internal readonly FakeHostBuild _build = new();
     internal readonly FrontendProcessManager _frontend = new(new NodeProcessService());
-    private readonly SettingsService _settings;
+    internal readonly FakeTimeProvider _time = new();
+    internal readonly CliLease _lease;
+    internal readonly SettingsService _settings;
     internal readonly MainViewModel _vm;
     internal readonly DockerProject _alpha;
     internal readonly DockerProject _beta;
@@ -32,12 +35,13 @@ public class CliBackendTests : IDisposable
         _dirB = MakeDir("beta-src", "web");
 
         _settings = new SettingsService(Path.Combine(_root, "settings.json"));
+        _lease = new CliLease(_time);
         _vm = new MainViewModel(
             _cli, _git, new ComposeFileScanner(new ScanCacheService(Path.Combine(_root, "cache.json"))),
             _settings, new ContainerMonitorService(_cli), _build, _reload,
             // UpdateService 建構子需要 Velopack 安裝環境，測試用不到更新功能，跳過建構子
             (UpdateService)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(UpdateService)),
-            _frontend)
+            _frontend, _lease)
         {
             _dotnetSdkChecked = true,
             _dotnetSdkAvailable = true,
@@ -459,6 +463,92 @@ public class CliBackendTests : IDisposable
             PullCalls.Add(remoteBranch);
             return Task.FromResult(PullResult);
         }
+    }
+
+    private string MakeImportable(string name)
+    {
+        var dir = Path.Combine(_root, name);
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "docker-compose.yml"), "services:\n  svc:\n    image: busybox\n");
+        return dir;
+    }
+
+    [Fact]
+    public async Task import成功後出現在Projects並存檔()
+    {
+        var dir = MakeImportable("gamma");
+
+        var response = await Run("import " + dir);
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        Assert.Contains(_vm.Projects, p => p.FolderPath == dir);
+        Assert.Contains(dir, (await _settings.LoadAsync()).ImportedFolders);
+    }
+
+    [Fact]
+    public async Task import已匯入回0不重複()
+    {
+        var response = await Run("import " + _dirA);
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        Assert.Contains("已匯入", response.Message);
+        Assert.Single(_vm.Projects, p => p.FolderPath == _dirA);
+    }
+
+    [Fact]
+    public async Task import不存在路徑回1()
+    {
+        var response = await Run("import " + Path.Combine(_root, "nope"));
+
+        Assert.Equal(CliExitCode.Failed, response.ExitCode);
+    }
+
+    [Fact]
+    public async Task import無compose檔回1附原因()
+    {
+        var dir = Path.Combine(_root, "empty");
+        Directory.CreateDirectory(dir);
+
+        var response = await Run("import " + dir);
+
+        Assert.Equal(CliExitCode.Failed, response.ExitCode);
+        Assert.Contains("compose", response.Message);
+        Assert.DoesNotContain(_vm.Projects, p => p.FolderPath == dir);
+    }
+
+    [Theory]
+    [InlineData("import .")]
+    [InlineData("import gamma")]
+    [InlineData("frontend import . --internal")]
+    [InlineData("frontend import gamma --external")]
+    public async Task 匯入相對路徑回64且不匯入(string line)
+    {
+        var response = await Run(line);
+
+        Assert.Equal(CliExitCode.Usage, response.ExitCode);
+        Assert.Contains("絕對路徑", response.Message);
+        Assert.Equal(2, _vm.Projects.Count);
+    }
+
+    [Theory]
+    [InlineData("import C:\\")]
+    [InlineData("frontend import C:\\ --internal")]
+    public async Task 匯入磁碟根目錄回64(string line)
+    {
+        var response = await Run(line);
+
+        Assert.Equal(CliExitCode.Usage, response.ExitCode);
+        Assert.Contains("專案名稱", response.Message);
+    }
+
+    [Fact]
+    public async Task remove移除專案()
+    {
+        var response = await Run("remove beta");
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        Assert.DoesNotContain(_vm.Projects, p => p.Name == "beta");
+        Assert.Contains(_dirB, (await _settings.LoadAsync()).RecentlyRemovedFolders);
     }
 
     // 與 CliConfirmTests 的 FakeCli 相比，新增：down 記錄與回傳碼、各目錄 up 回傳碼、

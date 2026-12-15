@@ -18,6 +18,14 @@ public static class CliCommandParser
           dd frontend stop  <前端>                  停止前端 dev server
           dd frontend pull  <前端>                  Pull 前端專案
           dd frontend branch <前端> <分支>          切換前端專案分支
+          dd import <路徑>                          匯入後端專案資料夾
+          dd remove <專案>                          移除已匯入的後端專案
+          dd frontend import <路徑> --internal|--external
+                                                    匯入前端專案（須指定組別）
+          dd frontend remove <前端>                 移除已匯入的前端專案
+          dd lease take [--wait]                    佔用環境（--wait：被佔用時排隊等候）
+          dd lease release                          釋放佔用
+          dd lease status                           顯示目前佔用者與排隊情形
           dd cancel                                 取消 GUI 進行中的後端操作
           dd help                                   顯示本說明
 
@@ -30,6 +38,12 @@ public static class CliCommandParser
           --restart           切換環境後立即重啟（env）
           --replace           停掉同組已在跑的前端再啟動（frontend start）
           --allow-running     允許 dev server 執行中時操作（frontend pull、frontend branch）
+          --wait              被佔用時排隊等候（lease take）
+          --internal          前端歸入內部組（frontend import）
+          --external          前端歸入外部組（frontend import）
+
+        環境變數：
+          DD_OWNER            佔用身分（lease 與寫入指令用）
 
         exit code：
           0   成功
@@ -54,6 +68,8 @@ public static class CliCommandParser
         [CliCommandKind.FrontendStart] = ["--replace"],
         [CliCommandKind.FrontendPull] = ["--allow-running"],
         [CliCommandKind.FrontendBranch] = ["--allow-dirty", "--allow-running"],
+        [CliCommandKind.LeaseTake] = ["--wait"],
+        [CliCommandKind.FrontendImport] = ["--internal", "--external"],
     };
 
     private static readonly Dictionary<string, CliCommandKind> ServiceVerbs = new()
@@ -71,6 +87,15 @@ public static class CliCommandParser
         ["stop"] = CliCommandKind.FrontendStop,
         ["pull"] = CliCommandKind.FrontendPull,
         ["branch"] = CliCommandKind.FrontendBranch,
+        ["import"] = CliCommandKind.FrontendImport,
+        ["remove"] = CliCommandKind.FrontendRemove,
+    };
+
+    private static readonly Dictionary<string, CliCommandKind> LeaseVerbs = new()
+    {
+        ["take"] = CliCommandKind.LeaseTake,
+        ["release"] = CliCommandKind.LeaseRelease,
+        ["status"] = CliCommandKind.LeaseStatus,
     };
 
     public static CliParseResult Parse(string[] args)
@@ -97,6 +122,13 @@ public static class CliCommandParser
             case "pull": kind = CliCommandKind.Pull; skip = 1; break;
             case "branch": kind = CliCommandKind.Branch; skip = 1; break;
             case "env": kind = CliCommandKind.Env; skip = 1; break;
+            case "import": kind = CliCommandKind.Import; skip = 1; break;
+            case "remove": kind = CliCommandKind.Remove; skip = 1; break;
+            case "lease":
+                if (words.Count < 2 || !LeaseVerbs.TryGetValue(words[1], out kind))
+                    return Usage("lease 需接 take|release|status。");
+                skip = 2;
+                break;
             case "cancel": kind = CliCommandKind.Cancel; skip = 1; break;
             case "help": kind = CliCommandKind.Help; skip = 1; break;
             case "service":
@@ -106,7 +138,7 @@ public static class CliCommandParser
                 break;
             case "frontend":
                 if (words.Count < 2 || !FrontendVerbs.TryGetValue(words[1], out kind))
-                    return Usage("frontend 需接 start|stop|pull|branch。");
+                    return Usage("frontend 需接 start|stop|pull|branch|import|remove。");
                 skip = 2;
                 break;
             default:
@@ -126,7 +158,8 @@ public static class CliCommandParser
         var extraFlags = flags.Where(f => f != "--json" && f != "--all").ToHashSet();
 
         var positional = words.Skip(skip).ToList();
-        var needTarget = kind is not (CliCommandKind.Status or CliCommandKind.Cancel or CliCommandKind.Help);
+        var needTarget = kind is not (CliCommandKind.Status or CliCommandKind.Cancel or CliCommandKind.Help
+            or CliCommandKind.LeaseTake or CliCommandKind.LeaseRelease or CliCommandKind.LeaseStatus);
         var needValue = kind is CliCommandKind.Branch or CliCommandKind.Env or CliCommandKind.FrontendBranch;
 
         string? target = null, value = null;
@@ -147,6 +180,9 @@ public static class CliCommandParser
         }
 
         if (positional.Count > expected) return Usage($"多餘的引數：{positional[expected]}。");
+
+        if (kind == CliCommandKind.FrontendImport && extraFlags.Count != 1)
+            return Usage("frontend import 須且僅能指定 --internal 或 --external 其中之一。");
 
         if (positional.Count > 0) target = positional[0];
         if (needValue) value = positional[1];
