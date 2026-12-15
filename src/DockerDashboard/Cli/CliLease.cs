@@ -19,13 +19,22 @@ public sealed class CliLease
         public string Owner { get; } = owner;
         public DateTimeOffset QueuedAt { get; } = queuedAt;
         // 同一 owner 重複排隊共用一筆，各自等待的 Task 都掛在這裡
-        public List<TaskCompletionSource> Awaiters { get; } = [];
+        public List<Awaiter> Awaiters { get; } = [];
+    }
+
+    private sealed class Awaiter
+    {
+        public TaskCompletionSource Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // 在鎖內由取消回呼設定；等待端在登記解除後於鎖內讀取
+        public bool Cancelled { get; set; }
     }
 
     private readonly TimeProvider _time;
     private readonly ITimer _timer;
     private readonly object _gate = new();
     private readonly List<Waiter> _queue = [];
+    // 因「交棒」而取得、且尚未取消的等待者；持有者以其他路徑（續約、釋放）變動時清空
+    private readonly HashSet<Awaiter> _granted = [];
     private CliLeaseHolder? _holder;
 
     public CliLease(TimeProvider time)
@@ -66,12 +75,13 @@ public sealed class CliLease
 
     /// <summary>
     /// 取得或續約即完成。同一 owner 重複排隊共用一筆佇列項目；其中一個等待被取消時，
-    /// 只有該 owner 已無其他等待者才移除佇列項目。
+    /// 只有該 owner 已無其他等待者才移除佇列項目。已因交棒取得、取消才到時，
+    /// 只有該次取得的等待者全部取消才交棒給下一位（取消在鎖內處理，與交棒不會交錯）。
     /// </summary>
     public async Task TakeWaitAsync(string owner, CancellationToken ct)
     {
-        TaskCompletionSource tcs;
-        bool changed = false;
+        var awaiter = new Awaiter();
+        bool changed;
         lock (_gate)
         {
             changed = ExpireLocked();
@@ -79,17 +89,16 @@ public sealed class CliLease
             {
                 SetHolderLocked(owner);
                 changed = true;
-                tcs = Completed();
+                awaiter.Tcs.SetResult();
             }
             else if (_holder.Owner == owner)
             {
                 SetHolderLocked(owner, _holder.AcquiredAt);
                 changed = true;
-                tcs = Completed();
+                awaiter.Tcs.SetResult();
             }
             else
             {
-                tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var waiter = _queue.Find(w => w.Owner == owner);
                 if (waiter is null)
                 {
@@ -97,38 +106,50 @@ public sealed class CliLease
                     _queue.Add(waiter);
                     changed = true;
                 }
-                waiter.Awaiters.Add(tcs);
+                waiter.Awaiters.Add(awaiter);
             }
         }
         RaiseIf(changed);
 
-        try
+        var registration = ct.Register(() => OnCancel(awaiter));
+        await awaiter.Tcs.Task.ConfigureAwait(false);
+        // Dispose 會等執行中的取消回呼結束，之後 Cancelled 不再變動
+        await registration.DisposeAsync().ConfigureAwait(false);
+        lock (_gate)
         {
-            await tcs.Task.WaitAsync(ct).ConfigureAwait(false);
+            if (awaiter.Cancelled)
+                throw new OperationCanceledException(ct);
         }
-        catch (OperationCanceledException)
+    }
+
+    private void OnCancel(Awaiter awaiter)
+    {
+        bool changed = false;
+        lock (_gate)
         {
-            bool cancelChanged = false;
-            lock (_gate)
+            var waiter = _queue.Find(w => w.Awaiters.Contains(awaiter));
+            if (waiter is not null)
             {
-                var waiter = _queue.Find(w => w.Awaiters.Contains(tcs));
-                if (waiter is not null)
+                awaiter.Cancelled = true;
+                waiter.Awaiters.Remove(awaiter);
+                if (waiter.Awaiters.Count == 0)
+                    _queue.Remove(waiter);
+                changed = true;
+            }
+            else if (_granted.Remove(awaiter))
+            {
+                // 取消與取得同時發生：呼叫端已放棄；全部放棄就不能讓該 owner 白佔 2 小時
+                awaiter.Cancelled = true;
+                if (_granted.Count == 0)
                 {
-                    waiter.Awaiters.Remove(tcs);
-                    if (waiter.Awaiters.Count == 0)
-                        _queue.Remove(waiter);
-                    cancelChanged = true;
-                }
-                else if (tcs.Task.IsCompletedSuccessfully && _holder?.Owner == owner)
-                {
-                    // 取消與取得同時發生：呼叫端已放棄，不能讓它白佔 2 小時
                     PromoteLocked();
-                    cancelChanged = true;
+                    changed = true;
                 }
             }
-            RaiseIf(cancelChanged);
-            throw;
+            // 其餘（取得時即完成者）已成功取得，取消不再生效，照常回傳成功
         }
+        awaiter.Tcs.TrySetResult();
+        RaiseIf(changed);
     }
 
     public CliLeaseOutcome Release(string owner)
@@ -155,9 +176,13 @@ public sealed class CliLease
 
     public void ForceRelease()
     {
+        bool changed;
         lock (_gate)
+        {
+            changed = _holder is not null;
             PromoteLocked();
-        RaiseIf(true);
+        }
+        RaiseIf(changed);
     }
 
     public bool CheckWrite(string? owner, out CliLeaseHolder? blocking)
@@ -206,15 +231,13 @@ public sealed class CliLease
     {
         bool changed;
         lock (_gate)
+        {
             changed = ExpireLocked();
+            // 計時器依單調時鐘、到期判斷讀牆鐘，兩者可能因調時有落差：觸發時尚未到期就重排剩餘時間
+            if (!changed && _holder is not null)
+                _timer.Change(_holder.ExpiresAt - _time.GetUtcNow(), Timeout.InfiniteTimeSpan);
+        }
         RaiseIf(changed);
-    }
-
-    private static TaskCompletionSource Completed()
-    {
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        tcs.SetResult();
-        return tcs;
     }
 
     private void RaiseIf(bool changed)
@@ -236,6 +259,7 @@ public sealed class CliLease
     private void PromoteLocked()
     {
         _holder = null;
+        _granted.Clear();
         if (_queue.Count == 0)
         {
             _timer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -244,14 +268,18 @@ public sealed class CliLease
         var next = _queue[0];
         _queue.RemoveAt(0);
         SetHolderLocked(next.Owner);
-        foreach (var tcs in next.Awaiters)
-            tcs.TrySetResult();
+        foreach (var awaiter in next.Awaiters)
+        {
+            _granted.Add(awaiter);
+            awaiter.Tcs.TrySetResult();
+        }
     }
 
     // 呼叫端須持鎖。acquiredAt 為 null 表示新取得
     private void SetHolderLocked(string owner, DateTimeOffset? acquiredAt = null)
     {
         var now = _time.GetUtcNow();
+        _granted.Clear();
         _holder = new CliLeaseHolder(owner, acquiredAt ?? now, now + Duration);
         _timer.Change(Duration, Timeout.InfiniteTimeSpan);
     }

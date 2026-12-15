@@ -215,6 +215,118 @@ public class CliLeaseTests
         Assert.Equal(1, changed);
     }
 
+    // 取消回呼以後註冊者先執行（LIFO）：測試端的回呼先 Release 讓等待者取得，內部的取消回呼隨後才跑，
+    // 確定性重現「已取得、取消才到」的競態
+    [Fact]
+    public async Task 同owner兩個等待者_一個在取得後才取消_另一個仍保有佔用()
+    {
+        _lease.TryTake("A");
+        using var cts = new CancellationTokenSource();
+        var b1 = _lease.TakeWaitAsync("B", cts.Token);
+        var b2 = _lease.TakeWaitAsync("B", CancellationToken.None);
+        var c = _lease.TakeWaitAsync("C", CancellationToken.None);
+        using var _ = cts.Token.Register(() => _lease.Release("A"));
+
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b1.WaitAsync(Safety));
+        await b2.WaitAsync(Safety);
+        Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
+        Assert.False(c.IsCompleted);
+    }
+
+    [Fact]
+    public async Task 同owner兩個等待者都在取得後取消_交棒給下一位()
+    {
+        _lease.TryTake("A");
+        using var cts = new CancellationTokenSource();
+        var b1 = _lease.TakeWaitAsync("B", cts.Token);
+        var b2 = _lease.TakeWaitAsync("B", cts.Token);
+        var c = _lease.TakeWaitAsync("C", CancellationToken.None);
+        using var _ = cts.Token.Register(() => _lease.Release("A"));
+
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b1.WaitAsync(Safety));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b2.WaitAsync(Safety));
+        await c.WaitAsync(Safety);
+        Assert.Equal("C", _lease.Snapshot().Holder!.Owner);
+    }
+
+    [Fact]
+    public async Task 單一等待者在取得後才取消_交棒給下一位()
+    {
+        _lease.TryTake("A");
+        using var cts = new CancellationTokenSource();
+        var b = _lease.TakeWaitAsync("B", cts.Token);
+        var c = _lease.TakeWaitAsync("C", CancellationToken.None);
+        using var _ = cts.Token.Register(() => _lease.Release("A"));
+
+        cts.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b.WaitAsync(Safety));
+        await c.WaitAsync(Safety);
+        Assert.Equal("C", _lease.Snapshot().Holder!.Owner);
+    }
+
+    [Fact]
+    public async Task 取得後持有者以TryTake續約_之後等待者取消不會交棒()
+    {
+        _lease.TryTake("A");
+        using var cts = new CancellationTokenSource();
+        var b = _lease.TakeWaitAsync("B", cts.Token);
+        var c = _lease.TakeWaitAsync("C", CancellationToken.None);
+        using var _ = cts.Token.Register(() =>
+        {
+            _lease.Release("A");
+            _lease.TryTake("B");
+        });
+
+        cts.Cancel();
+
+        // B 已以 TryTake 合法續約，取消不得把這份佔用交出去
+        await b.WaitAsync(Safety);
+        Assert.False(c.IsCompleted);
+        Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
+    }
+
+    [Fact]
+    public async Task 計時器觸發時牆鐘尚未到期_重排計時器後仍會交棒()
+    {
+        var skewed = new SkewedTimeProvider(_time);
+        var lease = new CliLease(skewed);
+        lease.TryTake("A");
+        var t = lease.TakeWaitAsync("B", CancellationToken.None);
+        skewed.Skew = TimeSpan.FromMinutes(10);
+
+        _time.Advance(CliLease.Duration);
+        Assert.False(t.IsCompleted);
+
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await t.WaitAsync(Safety);
+        Assert.Equal("B", lease.Snapshot().Holder!.Owner);
+    }
+
+    [Fact]
+    public void ForceRelease無人持有時不觸發Changed()
+    {
+        var changed = 0;
+        _lease.Changed += () => changed++;
+        _lease.ForceRelease();
+        Assert.Equal(0, changed);
+    }
+
+    // 牆鐘（GetUtcNow）落後計時器所用的單調時鐘，模擬 NTP 調時
+    private sealed class SkewedTimeProvider(FakeTimeProvider inner) : TimeProvider
+    {
+        public TimeSpan Skew { get; set; }
+
+        public override DateTimeOffset GetUtcNow() => inner.GetUtcNow() - Skew;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period) =>
+            inner.CreateTimer(callback, state, dueTime, period);
+    }
+
     [Fact]
     public void Changed在鎖外觸發_事件內可呼叫Snapshot()
     {
