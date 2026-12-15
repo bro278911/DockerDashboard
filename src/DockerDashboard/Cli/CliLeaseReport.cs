@@ -10,13 +10,15 @@ public static class CliLeaseReport
 
     public static CliResponse HeldByOther(CliLeaseHolder holder) =>
         new(CliExitCode.Rejected, "rejected", RejectMessage(holder),
-            [new CliSuggestion("dd lease take --wait", "排隊等待輪到你")], null);
+            [new CliSuggestion("dd lease take --wait", "排隊等待輪到你（須先設定環境變數 DD_OWNER）")], null);
 
     public static string StatusLine(CliLeaseSnapshot snapshot) =>
-        snapshot.Holder is { } holder ? $"佔用：{holder.Owner}（到 {Time(holder.ExpiresAt)}）" : "佔用：無";
+        snapshot.Holder is { } holder
+            ? $"佔用：{holder.Owner}（取得 {Time(holder.AcquiredAt)}，到期 {Time(holder.ExpiresAt)}）"
+            : "佔用：無";
 
     public static string QueueLine(CliLeaseSnapshot snapshot) =>
-        $"排隊：{string.Join(", ", snapshot.Queue.Select(q => q.Owner))}";
+        $"排隊：{string.Join(", ", snapshot.Queue.Select(q => $"{q.Owner}（{Time(q.QueuedAt)} 起）"))}";
 
     public static string StatusText(CliLeaseSnapshot snapshot) =>
         snapshot.Queue.Count == 0 ? StatusLine(snapshot) : StatusLine(snapshot) + "\n" + QueueLine(snapshot);

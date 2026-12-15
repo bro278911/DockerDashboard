@@ -72,8 +72,10 @@ public class CliStatusTests : IDisposable
         var lease = DataOf(response).GetProperty("lease");
         Assert.Equal("A", lease.GetProperty("holder").GetString());
         Assert.Equal("B", Assert.Single(lease.GetProperty("queue").EnumerateArray()).GetProperty("owner").GetString());
-        Assert.StartsWith("佔用：A（到 ", text[0]);
-        Assert.Equal("排隊：B", text[1]);
+        var snapshot = _env._lease.Snapshot();
+        var holder = snapshot.Holder!;
+        Assert.Equal($"佔用：A（取得 {CliLeaseReport.Time(holder.AcquiredAt)}，到期 {CliLeaseReport.Time(holder.ExpiresAt)}）", text[0]);
+        Assert.Equal($"排隊：B（{CliLeaseReport.Time(snapshot.Queue[0].QueuedAt)} 起）", text[1]);
 
         _env._lease.Release("A");
         await waiting;

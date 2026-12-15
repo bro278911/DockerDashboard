@@ -62,6 +62,7 @@ public class CliAppHandlerTests
         Assert.Equal(CliExitCode.Rejected, exitCode);
         Assert.Contains("佔用中：A（取得 ", output);
         Assert.Contains("dd lease take --wait", output);
+        Assert.Contains("DD_OWNER", output);
         Assert.Equal(0, env.Executed);
     }
 
