@@ -90,25 +90,45 @@ public sealed class CliServer : IDisposable
         {
             await pipe.WaitForConnectionAsync(_cts.Token);
         }
-        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException or IOException)
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
         {
             Release(pipe);
             return;
         }
-
-        // 先補一個等待中的實例，才能在服務這個連線時繼續接新連線
-        try
+        catch (IOException)
         {
-            _ = ListenAsync(CreateInstance());
+            // 用戶端連上後立刻斷線（ERROR_NO_DATA）：這個實例作廢，換一個新的繼續等，否則之後的 dd 都連不上
+            Release(pipe);
+            ListenWithNewInstance();
+            return;
         }
-        catch (Exception ex) when (ex is ObjectDisposedException or IOException)
+
+        // 先補一個等待中的實例，才能在服務這個連線時繼續接新連線；補不上就釋放已接受的連線，讓用戶端看到斷線
+        if (!ListenWithNewInstance())
         {
-            // 補實例失敗（伺服器關閉或建立管道出錯）：釋放已接受的連線，讓等待中的用戶端看到斷線
             Release(pipe);
             return;
         }
 
         await ServeAsync(pipe);
+    }
+
+    private bool ListenWithNewInstance()
+    {
+        try
+        {
+            _ = ListenAsync(CreateInstance());
+            return true;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+        catch (IOException ex)
+        {
+            _logWarning($"[{DateTime.Now:HH:mm:ss}] ⚠ CLI 通道建立失敗，dd 指令暫停服務，請重開程式：{ex.Message}");
+            return false;
+        }
     }
 
     private async Task ServeAsync(NamedPipeServerStream pipe)

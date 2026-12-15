@@ -23,7 +23,9 @@ public static class CliPipe
 
     internal static readonly Encoding Utf8 = new UTF8Encoding(false);
 
-    public static string DefaultName { get; } = "DockerDashboard.cli." + WindowsIdentity.GetCurrent().User!.Value;
+    // named pipe 是跨登入 session 的全域命名空間：加上 session ID，同一使用者開兩個 RDP session 時 dd 才不會操作到另一個畫面的 GUI
+    public static string DefaultName { get; } =
+        $"DockerDashboard.cli.{WindowsIdentity.GetCurrent().User!.Value}.{System.Diagnostics.Process.GetCurrentProcess().SessionId}";
 
     /// <summary>連不上或連上後斷線都回 NotRunning；ct 取消時拋 OperationCanceledException。</summary>
     public static Task<(int ExitCode, string Output)> SendAsync(string pipeName, string[] args, CancellationToken ct) =>

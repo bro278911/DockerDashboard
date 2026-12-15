@@ -213,6 +213,15 @@ public class CliPipeTests
     }
 
     [Fact]
+    public void pipe名稱含使用者SID與登入session()
+    {
+        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+        var session = System.Diagnostics.Process.GetCurrentProcess().SessionId;
+
+        Assert.Equal($"DockerDashboard.cli.{sid}.{session}", CliPipe.DefaultName);
+    }
+
+    [Fact]
     public void 同名pipe已被佔用時Start回false並記一行警告()
     {
         var name = NewName();
