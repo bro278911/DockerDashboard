@@ -47,6 +47,114 @@ public class CliFrontendTests : IDisposable
     private Task StartDirectAsync(FrontendProject project) =>
         _env._frontend.StartDevAsync(project, _env._vm.ProjectsOf(project.Group));
 
+    private string MakeFolder(string name, bool packageJson = true)
+    {
+        var dir = Path.Combine(_root, name);
+        Directory.CreateDirectory(dir);
+        if (packageJson) File.WriteAllText(Path.Combine(dir, "package.json"), "{}");
+        return dir;
+    }
+
+    [Fact]
+    public async Task frontend_import複製同組指令()
+    {
+        AddProject("Strato-A").DevCommand = "npm run dev:x";
+        var dir = MakeFolder("Strato-N");
+
+        var response = await _env.Run("frontend import " + dir + " --internal");
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        var added = Assert.Single(_env._vm.ProjectsOf(FrontendGroup.Internal), p => p.FolderPath == dir);
+        Assert.Equal("Strato-N", added.Name);
+        Assert.Equal("npm run dev:x", added.DevCommand);
+        Assert.Contains((await _env._settings.LoadAsync()).FrontendProjects, c => c.FolderPath == dir);
+    }
+
+    [Fact]
+    public async Task frontend_import同組無專案用預設指令()
+    {
+        var dir = MakeFolder("Meso-N");
+
+        var response = await _env.Run("frontend import " + dir + " --external");
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        var added = Assert.Single(_env._vm.ProjectsOf(FrontendGroup.External));
+        Assert.Equal(new FrontendProject().DevCommand, added.DevCommand);
+    }
+
+    [Fact]
+    public async Task frontend_import同路徑已加入回0不重複()
+    {
+        var existing = AddProject("Strato-A");
+
+        var response = await _env.Run("frontend import " + existing.FolderPath + " --internal");
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        Assert.Contains("已匯入", response.Message);
+        Assert.Single(_env._vm.ProjectsOf(FrontendGroup.Internal));
+    }
+
+    [Fact]
+    public async Task 前端同名時回2並列出既有路徑()
+    {
+        var existing = AddProject("Strato-A", FrontendGroup.External);
+        var other = Path.Combine(MakeFolder("sub"), "Strato-A");
+        Directory.CreateDirectory(other);
+        File.WriteAllText(Path.Combine(other, "package.json"), "{}");
+
+        var response = await _env.Run("frontend import " + other + " --internal");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.Contains(existing.FolderPath, response.Message);
+        Assert.Empty(_env._vm.ProjectsOf(FrontendGroup.Internal));
+    }
+
+    [Fact]
+    public async Task frontend_import無package_json回1()
+    {
+        var dir = MakeFolder("Bare", packageJson: false);
+
+        var response = await _env.Run("frontend import " + dir + " --internal");
+
+        Assert.Equal(CliExitCode.Failed, response.ExitCode);
+        Assert.Empty(_env._vm.ProjectsOf(FrontendGroup.Internal));
+    }
+
+    [Fact]
+    public async Task frontend_import資料夾不存在回1()
+    {
+        Directory.CreateDirectory(_root);
+
+        var response = await _env.Run("frontend import " + Path.Combine(_root, "nope") + " --internal");
+
+        Assert.Equal(CliExitCode.Failed, response.ExitCode);
+    }
+
+    [Fact]
+    public async Task frontend_remove移除專案()
+    {
+        AddProject("Strato-A");
+
+        var response = await _env.Run("frontend remove Strato-A");
+
+        Assert.Equal(CliExitCode.Ok, response.ExitCode);
+        Assert.Empty(_env._vm.ProjectsOf(FrontendGroup.Internal));
+    }
+
+    [Fact]
+    public async Task frontend_remove遇dev_server執行中回2()
+    {
+        var a = AddProject("Strato-A");
+        await StartDirectAsync(a);
+
+        var response = await _env.Run("frontend remove Strato-A");
+
+        Assert.Equal(CliExitCode.Rejected, response.ExitCode);
+        Assert.Contains(response.Suggestions, s => s.Command == "dd frontend stop Strato-A");
+        Assert.Single(_env._vm.ProjectsOf(FrontendGroup.Internal));
+        Assert.True(_env._frontend.IsDevActive(a));
+    }
+
     [Fact]
     public async Task 同組已在跑時拒絕_訊息與兩筆建議符合設計稿範例()
     {
