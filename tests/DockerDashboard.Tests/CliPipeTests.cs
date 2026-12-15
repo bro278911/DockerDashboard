@@ -141,6 +141,78 @@ public class CliPipeTests
     }
 
     [Fact]
+    public async Task 連上後伺服器遲遲不受理時逾時回3與沒有回應訊息()
+    {
+        var name = NewName();
+        var time = new ManualTime();
+        await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        var connected = server.WaitForConnectionAsync();
+
+        var sending = CliPipe.SendAsync(name, ["status"], CancellationToken.None, time);
+        await connected.WaitAsync(HangGuard);
+        using var reader = new StreamReader(server, new UTF8Encoding(false), leaveOpen: true);
+        await reader.ReadLineAsync().WaitAsync(HangGuard);
+        await time.TimerCreated.Task.WaitAsync(HangGuard);
+        time.Fire();
+
+        var (exitCode, output) = await sending.WaitAsync(HangGuard);
+        Assert.Equal(CliExitCode.NotRunning, exitCode);
+        Assert.Equal("Docker Dashboard 沒有回應（可能正在關閉或卡住）", output);
+    }
+
+    [Fact]
+    public async Task 已受理的請求不受受理逾時限制_等到結果為止()
+    {
+        var name = NewName();
+        var time = new ManualTime();
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var server = StartServer(name, async args =>
+        {
+            arrived.SetResult();
+            await gate.Task;
+            return (0, "完成");
+        });
+
+        var sending = CliPipe.SendAsync(name, ["up"], CancellationToken.None, time);
+        await arrived.Task.WaitAsync(HangGuard);
+        // 收到受理後計時器即被釋放；之後時間再怎麼走都不會逾時
+        await time.TimerDisposed.Task.WaitAsync(HangGuard);
+        time.Fire();
+        Assert.False(sending.IsCompleted);
+
+        gate.SetResult();
+        Assert.Equal((0, "完成"), await sending.WaitAsync(HangGuard));
+    }
+
+    // 手動推進的時鐘：只支援 CancellationTokenSource 逾時用到的單次計時器
+    private sealed class ManualTime : TimeProvider
+    {
+        private Timer? _timer;
+        public TaskCompletionSource TimerCreated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource TimerDisposed { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _timer = new Timer(callback, state, this);
+            TimerCreated.TrySetResult();
+            return _timer;
+        }
+
+        public void Fire() => _timer?.Fire();
+
+        private sealed class Timer(TimerCallback callback, object? state, ManualTime owner) : ITimer
+        {
+            private bool _disposed;
+            public void Fire() { if (!_disposed) callback(state); }
+            public bool Change(TimeSpan dueTime, TimeSpan period) => !_disposed;
+            public void Dispose() { _disposed = true; owner.TimerDisposed.TrySetResult(); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+    }
+
+    [Fact]
     public void 同名pipe已被佔用時Start回false並記一行警告()
     {
         var name = NewName();

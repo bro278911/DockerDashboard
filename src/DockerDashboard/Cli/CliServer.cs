@@ -121,7 +121,7 @@ public sealed class CliServer : IDisposable
             var line = await reader.ReadLineAsync();
             if (line is null) return;
 
-            var (exitCode, output) = await HandleAsync(line);
+            var (exitCode, output) = await HandleAsync(line, () => writer.WriteLineAsync(CliPipe.AcceptedLine));
             await writer.WriteLineAsync(JsonSerializer.Serialize(new { exitCode, output }));
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException)
@@ -134,7 +134,8 @@ public sealed class CliServer : IDisposable
         }
     }
 
-    private async Task<(int ExitCode, string Output)> HandleAsync(string requestLine)
+    // accept 在請求合法、交給 handler 之前呼叫：讓用戶端知道程式還活著，之後不再限時
+    private async Task<(int ExitCode, string Output)> HandleAsync(string requestLine, Func<Task> accept)
     {
         string[] args;
         try
@@ -152,6 +153,7 @@ public sealed class CliServer : IDisposable
             return (CliPipe.UsageExitCode, "請求不是合法的 JSON");
         }
 
+        await accept();
         try
         {
             return await _handler(args);

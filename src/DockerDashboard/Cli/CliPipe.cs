@@ -15,15 +15,22 @@ public static class CliPipe
     internal const int NotRunningExitCode = 3;
     internal const int UsageExitCode = 64;
     internal const string NotRunningMessage = "Docker Dashboard 未執行，請先開啟";
+    internal const string NotRespondingMessage = "Docker Dashboard 沒有回應（可能正在關閉或卡住）";
+    internal const string AcceptedLine = "{\"accepted\":true}";
 
     private const int ConnectTimeoutMs = 500;
+    private static readonly TimeSpan AckTimeout = TimeSpan.FromSeconds(5);
 
     internal static readonly Encoding Utf8 = new UTF8Encoding(false);
 
     public static string DefaultName { get; } = "DockerDashboard.cli." + WindowsIdentity.GetCurrent().User!.Value;
 
     /// <summary>連不上或連上後斷線都回 NotRunning；ct 取消時拋 OperationCanceledException。</summary>
-    public static async Task<(int ExitCode, string Output)> SendAsync(string pipeName, string[] args, CancellationToken ct)
+    public static Task<(int ExitCode, string Output)> SendAsync(string pipeName, string[] args, CancellationToken ct) =>
+        SendAsync(pipeName, args, ct, TimeProvider.System);
+
+    internal static async Task<(int ExitCode, string Output)> SendAsync(
+        string pipeName, string[] args, CancellationToken ct, TimeProvider time)
     {
         using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
@@ -35,7 +42,22 @@ public static class CliPipe
             using var reader = new StreamReader(client, Utf8, leaveOpen: true);
             await writer.WriteLineAsync(JsonSerializer.Serialize(new { args }).AsMemory(), ct);
 
-            var line = await reader.ReadLineAsync(ct);
+            // 伺服器收到合法請求會先回一行受理，再回結果。受理前逾時 = 程式卡住或正在關閉；
+            // 受理後不限時，因為 up 等長操作本來就可能跑好幾分鐘
+            string? line;
+            using (var ack = new CancellationTokenSource(AckTimeout, time))
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, ack.Token))
+            {
+                try
+                {
+                    line = await reader.ReadLineAsync(linked.Token);
+                }
+                catch (OperationCanceledException) when (ack.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    return (NotRunningExitCode, NotRespondingMessage);
+                }
+            }
+            if (line == AcceptedLine) line = await reader.ReadLineAsync(ct);
             if (line is null) return (NotRunningExitCode, NotRunningMessage);
 
             using var doc = JsonDocument.Parse(line);

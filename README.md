@@ -134,6 +134,7 @@ dotnet publish -c Release -r win-x64 --self-contained false -o ../../publish
 ### 限制
 
 - Docker Dashboard 必須已開啟；沒開時 `dd` 回 exit code 3，也不會代為啟動。
+- GUI 卡住或正在關閉時，`dd` 等 5 秒沒被受理就回 exit code 3。
 - `dd` 會等操作跑完才返回。等待中按 Ctrl+C 只中斷 `dd` 的連線，不會取消 GUI 的操作；要取消請用 `dd cancel`。
 - 切到 Production、或以 Production 啟動，只能在畫面上操作，CLI 一律拒絕。
 - 畫面上有對話框（例如設定視窗）開著時，指令會被拒絕，請先關閉對話框。
