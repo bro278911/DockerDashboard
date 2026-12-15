@@ -51,7 +51,8 @@ public partial class MainViewModel
         var holder = _cliLease.Snapshot().Holder;
         if (holder == null) return;
         if (!ConfirmForceReleaseCliLease($"要強制解除「{holder.Owner}」的 CLI 佔用嗎？對方的後續寫入指令會被拒絕。")) return;
-        _cliLease.ForceRelease();
+        // 只解除使用者確認時看到的那位；確認期間換人就不動
+        _cliLease.ForceRelease(holder.Owner);
     }
 
     // GUI 來源：執行 askGui；CLI 來源：帶 requiredFlag 即放行，否則記拒絕並回 false

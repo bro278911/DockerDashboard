@@ -163,6 +163,36 @@ public class CliAppHandlerTests
         Assert.Equal(0, env.Executed);
     }
 
+    // 取得後、組回應前佔用被解除（Changed 事件在鎖外觸發，handler 內即可重現）：回應要用判定當下的持有者，不得再讀快照
+    [Theory]
+    [InlineData("lease take")]
+    [InlineData("lease take --wait")]
+    public async Task 取得後立刻被強制解除仍回成功且json合法(string line)
+    {
+        var env = new Env();
+        env.Lease.Changed += () => env.Lease.ForceRelease("A");
+
+        var (exitCode, output) = await env.Route(line + " --json", "A");
+
+        Assert.Equal(CliExitCode.Ok, exitCode);
+        using var doc = JsonDocument.Parse(output);
+        Assert.Equal("ok", doc.RootElement.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public void 所有指令種類都分類為寫入或明確免檢查()
+    {
+        var noCheck = new[]
+        {
+            CliCommandKind.Status, CliCommandKind.Help, CliCommandKind.Cancel,
+            CliCommandKind.LeaseTake, CliCommandKind.LeaseRelease, CliCommandKind.LeaseStatus,
+        };
+
+        foreach (var kind in Enum.GetValues<CliCommandKind>())
+            Assert.True(App.IsWriteCommand(kind) ^ noCheck.Contains(kind),
+                $"{kind} 必須恰好屬於寫入指令或免檢查集合其一");
+    }
+
     [Fact]
     public async Task lease_release依持有者無人佔用與非持有者回對應碼()
     {

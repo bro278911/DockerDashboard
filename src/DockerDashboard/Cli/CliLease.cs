@@ -25,6 +25,8 @@ public sealed class CliLease
     private sealed class Awaiter
     {
         public TaskCompletionSource Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // 取得當下的持有紀錄，與完成 Tcs 同在鎖內設定
+        public CliLeaseHolder? Holder { get; set; }
         // 在鎖內由取消回呼設定；等待端在登記解除後於鎖內讀取
         public bool Cancelled { get; set; }
     }
@@ -45,32 +47,35 @@ public sealed class CliLease
 
     public event Action? Changed;
 
-    public CliLeaseOutcome TryTake(string owner)
+    /// <summary>Holder 為判定當下（鎖內）的持有者：取得／續約是自己，HeldByOther 是擋住的人。</summary>
+    public (CliLeaseOutcome Outcome, CliLeaseHolder? Holder) TryTake(string owner)
     {
         CliLeaseOutcome outcome;
+        CliLeaseHolder holder;
         bool changed;
         lock (_gate)
         {
             changed = ExpireLocked();
             if (_holder is null)
             {
-                SetHolderLocked(owner);
+                holder = SetHolderLocked(owner);
                 outcome = CliLeaseOutcome.Acquired;
                 changed = true;
             }
             else if (_holder.Owner == owner)
             {
-                SetHolderLocked(owner, _holder.AcquiredAt);
+                holder = SetHolderLocked(owner, _holder.AcquiredAt);
                 outcome = CliLeaseOutcome.Renewed;
                 changed = true;
             }
             else
             {
+                holder = _holder;
                 outcome = CliLeaseOutcome.HeldByOther;
             }
         }
         RaiseIf(changed);
-        return outcome;
+        return (outcome, holder);
     }
 
     /// <summary>
@@ -78,7 +83,12 @@ public sealed class CliLease
     /// 只有該 owner 已無其他等待者才移除佇列項目。已因交棒取得、取消才到時，
     /// 只有該次取得的等待者全部取消才交棒給下一位（取消在鎖內處理，與交棒不會交錯）。
     /// </summary>
-    public async Task TakeWaitAsync(string owner, CancellationToken ct)
+    public Task<CliLeaseHolder> TakeWaitAsync(string owner, CancellationToken ct) =>
+        TakeWaitAsync(owner, ct, callback => ct.Register(callback));
+
+    // register 是測試縫：測試可手動決定取消回呼何時觸發、登記何時解除，不必靠 CancellationTokenSource 的回呼順序
+    internal async Task<CliLeaseHolder> TakeWaitAsync(
+        string owner, CancellationToken ct, Func<Action, IAsyncDisposable> register)
     {
         var awaiter = new Awaiter();
         bool changed;
@@ -87,13 +97,13 @@ public sealed class CliLease
             changed = ExpireLocked();
             if (_holder is null)
             {
-                SetHolderLocked(owner);
+                awaiter.Holder = SetHolderLocked(owner);
                 changed = true;
                 awaiter.Tcs.SetResult();
             }
             else if (_holder.Owner == owner)
             {
-                SetHolderLocked(owner, _holder.AcquiredAt);
+                awaiter.Holder = SetHolderLocked(owner, _holder.AcquiredAt);
                 changed = true;
                 awaiter.Tcs.SetResult();
             }
@@ -111,7 +121,7 @@ public sealed class CliLease
         }
         RaiseIf(changed);
 
-        var registration = ct.Register(() => OnCancel(awaiter));
+        var registration = register(() => OnCancel(awaiter));
         await awaiter.Tcs.Task.ConfigureAwait(false);
         // Dispose 會等執行中的取消回呼結束，之後 Cancelled 不再變動
         await registration.DisposeAsync().ConfigureAwait(false);
@@ -119,6 +129,7 @@ public sealed class CliLease
         {
             if (awaiter.Cancelled)
                 throw new OperationCanceledException(ct);
+            return awaiter.Holder!;
         }
     }
 
@@ -152,9 +163,11 @@ public sealed class CliLease
         RaiseIf(changed);
     }
 
-    public CliLeaseOutcome Release(string owner)
+    /// <summary>Holder 只在 NotHolder 時有值：判定當下擋住的持有者。</summary>
+    public (CliLeaseOutcome Outcome, CliLeaseHolder? Holder) Release(string owner)
     {
         CliLeaseOutcome outcome;
+        CliLeaseHolder? blocking = null;
         bool changed;
         lock (_gate)
         {
@@ -162,7 +175,10 @@ public sealed class CliLease
             if (_holder is null)
                 outcome = CliLeaseOutcome.NotHeld;
             else if (_holder.Owner != owner)
+            {
                 outcome = CliLeaseOutcome.NotHolder;
+                blocking = _holder;
+            }
             else
             {
                 PromoteLocked();
@@ -171,18 +187,21 @@ public sealed class CliLease
             }
         }
         RaiseIf(changed);
-        return outcome;
+        return (outcome, blocking);
     }
 
-    public void ForceRelease()
+    /// <summary>只在持有者仍是 expectedOwner 時解除，避免確認期間換人後誤解除未經確認的新持有者。</summary>
+    public bool ForceRelease(string expectedOwner)
     {
-        bool changed;
+        bool released;
         lock (_gate)
         {
-            changed = _holder is not null;
-            PromoteLocked();
+            released = _holder?.Owner == expectedOwner;
+            if (released)
+                PromoteLocked();
         }
-        RaiseIf(changed);
+        RaiseIf(released);
+        return released;
     }
 
     public bool CheckWrite(string? owner, out CliLeaseHolder? blocking)
@@ -267,20 +286,22 @@ public sealed class CliLease
         }
         var next = _queue[0];
         _queue.RemoveAt(0);
-        SetHolderLocked(next.Owner);
+        var holder = SetHolderLocked(next.Owner);
         foreach (var awaiter in next.Awaiters)
         {
+            awaiter.Holder = holder;
             _granted.Add(awaiter);
             awaiter.Tcs.TrySetResult();
         }
     }
 
     // 呼叫端須持鎖。acquiredAt 為 null 表示新取得
-    private void SetHolderLocked(string owner, DateTimeOffset? acquiredAt = null)
+    private CliLeaseHolder SetHolderLocked(string owner, DateTimeOffset? acquiredAt = null)
     {
         var now = _time.GetUtcNow();
         _granted.Clear();
         _holder = new CliLeaseHolder(owner, acquiredAt ?? now, now + Duration);
         _timer.Change(Duration, Timeout.InfiniteTimeSpan);
+        return _holder;
     }
 }

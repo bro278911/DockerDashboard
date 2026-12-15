@@ -24,8 +24,8 @@ public partial class App : System.Windows.Application
         _serviceProvider.GetRequiredService<CliServer>().Start();
     }
 
-    // 需要佔用檢查的寫入指令；status／help／cancel／lease 不在內
-    private static bool IsWriteCommand(CliCommandKind kind) => kind is
+    // 需要佔用檢查的寫入指令；status／help／cancel／lease 不在內（測試列舉全部 CliCommandKind 強制新指令要分類）
+    internal static bool IsWriteCommand(CliCommandKind kind) => kind is
         CliCommandKind.Up or CliCommandKind.Down
         or CliCommandKind.ServiceStart or CliCommandKind.ServiceStop or CliCommandKind.ServiceRestart
         or CliCommandKind.ServiceRebuild or CliCommandKind.ServiceApply
@@ -53,21 +53,20 @@ public partial class App : System.Windows.Application
                 response = new CliResponse(CliExitCode.Usage, "usage", "請設定 DD_OWNER 環境變數作為身分", [], null);
                 break;
             case CliCommandKind.LeaseTake when command.Flags.Contains("--wait"):
-                await lease.TakeWaitAsync(request.Owner!, ct);
-                response = LeaseOk(lease, "已取得佔用");
+                response = LeaseOk(await lease.TakeWaitAsync(request.Owner!, ct), "已取得佔用");
                 break;
             case CliCommandKind.LeaseTake:
-                response = lease.TryTake(request.Owner!) switch
-                {
-                    CliLeaseOutcome.HeldByOther => CliLeaseReport.HeldByOther(lease.Snapshot().Holder!),
-                    _ => LeaseOk(lease, "已取得佔用"),
-                };
+                var (takeOutcome, takeHolder) = lease.TryTake(request.Owner!);
+                response = takeOutcome == CliLeaseOutcome.HeldByOther
+                    ? CliLeaseReport.HeldByOther(takeHolder!)
+                    : LeaseOk(takeHolder!, "已取得佔用");
                 break;
             case CliCommandKind.LeaseRelease:
-                response = lease.Release(request.Owner!) switch
+                var (releaseOutcome, releaseBlocking) = lease.Release(request.Owner!);
+                response = releaseOutcome switch
                 {
                     CliLeaseOutcome.NotHolder => new CliResponse(CliExitCode.Rejected, "rejected",
-                        CliLeaseReport.RejectMessage(lease.Snapshot().Holder!), [], null),
+                        CliLeaseReport.RejectMessage(releaseBlocking!), [], null),
                     CliLeaseOutcome.NotHeld => new CliResponse(CliExitCode.Ok, "ok", "目前無人佔用", [], null),
                     _ => new CliResponse(CliExitCode.Ok, "ok", "已釋放佔用", [], null),
                 };
@@ -86,8 +85,8 @@ public partial class App : System.Windows.Application
         return (response.ExitCode, CliResponseRenderer.Render(response, command.Json));
     }
 
-    private static CliResponse LeaseOk(CliLease lease, string message) =>
-        new(CliExitCode.Ok, "ok", $"{message}，到 {CliLeaseReport.Time(lease.Snapshot().Holder!.ExpiresAt)}", [], null);
+    private static CliResponse LeaseOk(CliLeaseHolder holder, string message) =>
+        new(CliExitCode.Ok, "ok", $"{message}，到 {CliLeaseReport.Time(holder.ExpiresAt)}", [], null);
 
     // ExecuteCliAsync 讀 ObservableCollection 並仰賴 UI 執行緒的忙碌檢查，必須在 Dispatcher 上跑
     private static Task<(int ExitCode, string Output)> HandleCliAsync(

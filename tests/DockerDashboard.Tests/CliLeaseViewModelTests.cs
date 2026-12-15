@@ -83,6 +83,23 @@ public class CliLeaseViewModelTests : IDisposable
     }
 
     [Fact]
+    public void 確認期間持有者換人時不解除新持有者()
+    {
+        _lease.TryTake("alice");
+        _vm.ConfirmForceReleaseCliLease = _ =>
+        {
+            // 對話框開著時 alice 釋放、bob 取得
+            _lease.Release("alice");
+            _lease.TryTake("bob");
+            return true;
+        };
+
+        _vm.ForceReleaseCliLeaseCommand.Execute(null);
+
+        Assert.Equal("bob", _lease.Snapshot().Holder?.Owner);
+    }
+
+    [Fact]
     public void 強制解除確認No時不動()
     {
         _lease.TryTake("alice");

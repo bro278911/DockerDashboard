@@ -15,10 +15,12 @@ public class CliLeaseTests
     [Fact]
     public void 無人佔用時TryTake取得()
     {
-        Assert.Equal(CliLeaseOutcome.Acquired, _lease.TryTake("A"));
+        var (outcome, returned) = _lease.TryTake("A");
+        Assert.Equal(CliLeaseOutcome.Acquired, outcome);
         var holder = _lease.Snapshot().Holder!;
         Assert.Equal("A", holder.Owner);
         Assert.Equal(_time.GetUtcNow() + CliLease.Duration, holder.ExpiresAt);
+        Assert.Equal(holder, returned);
     }
 
     [Fact]
@@ -26,8 +28,10 @@ public class CliLeaseTests
     {
         _lease.TryTake("A");
         _time.Advance(TimeSpan.FromMinutes(30));
-        Assert.Equal(CliLeaseOutcome.Renewed, _lease.TryTake("A"));
+        var (outcome, returned) = _lease.TryTake("A");
+        Assert.Equal(CliLeaseOutcome.Renewed, outcome);
         Assert.Equal(_time.GetUtcNow() + CliLease.Duration, _lease.Snapshot().Holder!.ExpiresAt);
+        Assert.Equal(_time.GetUtcNow() + CliLease.Duration, returned!.ExpiresAt);
     }
 
     [Fact]
@@ -46,7 +50,9 @@ public class CliLeaseTests
     public void 他人佔用時TryTake回HeldByOther()
     {
         _lease.TryTake("A");
-        Assert.Equal(CliLeaseOutcome.HeldByOther, _lease.TryTake("B"));
+        var (outcome, blocking) = _lease.TryTake("B");
+        Assert.Equal(CliLeaseOutcome.HeldByOther, outcome);
+        Assert.Equal("A", blocking!.Owner);
         Assert.Equal("A", _lease.Snapshot().Holder!.Owner);
     }
 
@@ -57,9 +63,10 @@ public class CliLeaseTests
         var t = _lease.TakeWaitAsync("B", CancellationToken.None);
         Assert.False(t.IsCompleted);
 
-        Assert.Equal(CliLeaseOutcome.Released, _lease.Release("A"));
-        await t.WaitAsync(Safety);
+        Assert.Equal(CliLeaseOutcome.Released, _lease.Release("A").Outcome);
+        var granted = await t.WaitAsync(Safety);
         Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
+        Assert.Equal(_lease.Snapshot().Holder, granted);
     }
 
     [Fact]
@@ -168,9 +175,11 @@ public class CliLeaseTests
     [Fact]
     public void 非持有者Release回NotHolder_無人佔用Release回NotHeld()
     {
-        Assert.Equal(CliLeaseOutcome.NotHeld, _lease.Release("A"));
+        Assert.Equal(CliLeaseOutcome.NotHeld, _lease.Release("A").Outcome);
         _lease.TryTake("A");
-        Assert.Equal(CliLeaseOutcome.NotHolder, _lease.Release("B"));
+        var (outcome, blocking) = _lease.Release("B");
+        Assert.Equal(CliLeaseOutcome.NotHolder, outcome);
+        Assert.Equal("A", blocking!.Owner);
         Assert.Equal("A", _lease.Snapshot().Holder!.Owner);
     }
 
@@ -208,44 +217,86 @@ public class CliLeaseTests
         var changed = 0;
         _lease.Changed += () => changed++;
 
-        _lease.ForceRelease();
+        Assert.True(_lease.ForceRelease("A"));
 
         await t.WaitAsync(Safety);
         Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
         Assert.Equal(1, changed);
     }
 
-    // 取消回呼以後註冊者先執行（LIFO）：測試端的回呼先 Release 讓等待者取得，內部的取消回呼隨後才跑，
-    // 確定性重現「已取得、取消才到」的競態
+    [Fact]
+    public async Task ForceRelease持有者已不是預期對象時不解除()
+    {
+        _lease.TryTake("A");
+        var t = _lease.TakeWaitAsync("B", CancellationToken.None);
+        _lease.Release("A");
+        await t.WaitAsync(Safety);
+        var changed = 0;
+        _lease.Changed += () => changed++;
+
+        Assert.False(_lease.ForceRelease("A"));
+
+        Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
+        Assert.Equal(0, changed);
+    }
+
+    // 取消競態的決定性測試：取消回呼由測試手動觸發，且等待端的「登記解除」會卡到測試放行，
+    // 所以「先取得、後取消」的順序完全由測試決定，不靠 CancellationTokenSource 的回呼順序或執行緒排程
+    private sealed class ManualCancel : IAsyncDisposable
+    {
+        private readonly TaskCompletionSource _unregister = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private Action? _callback;
+
+        public IAsyncDisposable Register(Action callback)
+        {
+            _callback = callback;
+            return this;
+        }
+
+        public void Cancel()
+        {
+            _callback!();
+            _unregister.SetResult();
+        }
+
+        public ValueTask DisposeAsync() => new(_unregister.Task);
+    }
+
+    private Task<CliLeaseHolder> TakeWithManualCancel(string owner, ManualCancel cancel) =>
+        _lease.TakeWaitAsync(owner, CancellationToken.None, cancel.Register);
+
     [Fact]
     public async Task 同owner兩個等待者_一個在取得後才取消_另一個仍保有佔用()
     {
         _lease.TryTake("A");
-        using var cts = new CancellationTokenSource();
-        var b1 = _lease.TakeWaitAsync("B", cts.Token);
+        var cancel = new ManualCancel();
+        var b1 = TakeWithManualCancel("B", cancel);
         var b2 = _lease.TakeWaitAsync("B", CancellationToken.None);
         var c = _lease.TakeWaitAsync("C", CancellationToken.None);
-        using var _ = cts.Token.Register(() => _lease.Release("A"));
 
-        cts.Cancel();
+        _lease.Release("A");
+        cancel.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b1.WaitAsync(Safety));
         await b2.WaitAsync(Safety);
         Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
-        Assert.False(c.IsCompleted);
+        Assert.Equal("C", Assert.Single(_lease.Snapshot().Queue).Owner);
+        GC.KeepAlive(c);
     }
 
     [Fact]
     public async Task 同owner兩個等待者都在取得後取消_交棒給下一位()
     {
         _lease.TryTake("A");
-        using var cts = new CancellationTokenSource();
-        var b1 = _lease.TakeWaitAsync("B", cts.Token);
-        var b2 = _lease.TakeWaitAsync("B", cts.Token);
+        var cancel1 = new ManualCancel();
+        var cancel2 = new ManualCancel();
+        var b1 = TakeWithManualCancel("B", cancel1);
+        var b2 = TakeWithManualCancel("B", cancel2);
         var c = _lease.TakeWaitAsync("C", CancellationToken.None);
-        using var _ = cts.Token.Register(() => _lease.Release("A"));
 
-        cts.Cancel();
+        _lease.Release("A");
+        cancel1.Cancel();
+        cancel2.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b1.WaitAsync(Safety));
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b2.WaitAsync(Safety));
@@ -257,12 +308,12 @@ public class CliLeaseTests
     public async Task 單一等待者在取得後才取消_交棒給下一位()
     {
         _lease.TryTake("A");
-        using var cts = new CancellationTokenSource();
-        var b = _lease.TakeWaitAsync("B", cts.Token);
+        var cancel = new ManualCancel();
+        var b = TakeWithManualCancel("B", cancel);
         var c = _lease.TakeWaitAsync("C", CancellationToken.None);
-        using var _ = cts.Token.Register(() => _lease.Release("A"));
 
-        cts.Cancel();
+        _lease.Release("A");
+        cancel.Cancel();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b.WaitAsync(Safety));
         await c.WaitAsync(Safety);
@@ -273,21 +324,19 @@ public class CliLeaseTests
     public async Task 取得後持有者以TryTake續約_之後等待者取消不會交棒()
     {
         _lease.TryTake("A");
-        using var cts = new CancellationTokenSource();
-        var b = _lease.TakeWaitAsync("B", cts.Token);
+        var cancel = new ManualCancel();
+        var b = TakeWithManualCancel("B", cancel);
         var c = _lease.TakeWaitAsync("C", CancellationToken.None);
-        using var _ = cts.Token.Register(() =>
-        {
-            _lease.Release("A");
-            _lease.TryTake("B");
-        });
 
-        cts.Cancel();
+        _lease.Release("A");
+        _lease.TryTake("B");
+        cancel.Cancel();
 
         // B 已以 TryTake 合法續約，取消不得把這份佔用交出去
         await b.WaitAsync(Safety);
-        Assert.False(c.IsCompleted);
         Assert.Equal("B", _lease.Snapshot().Holder!.Owner);
+        Assert.Equal("C", Assert.Single(_lease.Snapshot().Queue).Owner);
+        GC.KeepAlive(c);
     }
 
     [Fact]
@@ -312,7 +361,7 @@ public class CliLeaseTests
     {
         var changed = 0;
         _lease.Changed += () => changed++;
-        _lease.ForceRelease();
+        Assert.False(_lease.ForceRelease("A"));
         Assert.Equal(0, changed);
     }
 
