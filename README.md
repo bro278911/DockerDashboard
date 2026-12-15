@@ -99,6 +99,13 @@ dotnet publish -c Release -r win-x64 --self-contained false -o ../../publish
 | `dd frontend stop <前端>` | 停止前端 dev server |
 | `dd frontend pull <前端>` | Pull 前端專案 |
 | `dd frontend branch <前端> <分支>` | 切換前端專案分支 |
+| `dd import <路徑>` | 匯入後端專案資料夾（已匯入視為成功） |
+| `dd remove <專案>` | 移除已匯入的後端專案（會先停止執行中的服務） |
+| `dd frontend import <路徑> --internal\|--external` | 匯入前端專案，須指定內部或外部組 |
+| `dd frontend remove <前端>` | 移除已匯入的前端專案（dev server 執行中會被拒絕） |
+| `dd lease take [--wait]` | 佔用環境；`--wait` 在被佔用時排隊等候 |
+| `dd lease release` | 釋放佔用 |
+| `dd lease status` | 顯示目前佔用者與排隊情形 |
 | `dd cancel` | 取消 GUI 進行中的後端操作 |
 | `dd help` | 顯示說明 |
 
@@ -114,6 +121,34 @@ dotnet publish -c Release -r win-x64 --self-contained false -o ../../publish
 | `--restart` | 切換環境後立即重啟 | `env` |
 | `--replace` | 停掉同組已在跑的前端再啟動 | `frontend start` |
 | `--allow-running` | 允許 dev server 執行中時操作 | `frontend pull`、`frontend branch` |
+| `--wait` | 被佔用時排隊等候 | `lease take` |
+| `--internal` / `--external` | 前端歸入內部組／外部組（擇一） | `frontend import` |
+
+### 佔用（多人或多個 AI 同時用 dd 時）
+
+同一台機器上可能有多個 shell 或 AI 工具同時下 `dd`。佔用讓它們輪流操作，避免互相切換分支、重啟服務。
+
+- 先設定環境變數 `DD_OWNER` 作為身分（例如 `$env:DD_OWNER = "alice"`）；`lease take`、`lease release` 沒設會回 exit code 64。
+- 全機同一時間只有一位佔用者，其餘排隊（先到先得）。佔用 2 小時後自動交棒給排隊的下一位；持有者每下一次寫入指令就重新計時 2 小時。
+- 有人佔用時，其他身分下寫入指令（`up`、`down`、`service`、`pull`、`branch`、`env`、`frontend start／stop／pull／branch／import／remove`、`import`、`remove`）會被拒絕（exit code 2），輸出會寫明佔用者與到期時間。`status`、`cancel`、`lease` 與 `help` 不受限。
+- 沒有人佔用時，任何人（含沒設 `DD_OWNER`）都可以直接下寫入指令。
+- 佔用只存在記憶體，重開 Docker Dashboard 即清空。GUI 上的操作不受佔用限制；主視窗會顯示目前佔用者，可手動「強制解除」。
+
+範例（身分 `alice`）：
+
+```powershell
+$env:DD_OWNER = "alice"
+dd lease take                 # 取得佔用，輸出到期時間
+dd branch my-api feature/x    # 佔用期間可操作；別人下寫入指令會被拒絕
+dd up my-api
+dd lease release              # 用完釋放，排隊的人接手
+```
+
+若環境已被他人佔用，想排隊等候：
+
+```powershell
+dd lease take --wait          # 卡住直到輪到自己；按 Ctrl+C 即離開排隊
+```
 
 ### exit code
 
