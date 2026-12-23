@@ -289,8 +289,9 @@ public partial class MainViewModel
         if (!project.IsGitRepo) return;
         try
         {
-            project.CurrentBranch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
-            project.IsDirty = await _gitService.IsDirtyAsync(project.FolderPath);
+            var status = await _gitService.GetStatusAsync(project.FolderPath);
+            project.CurrentBranch = status.Branch;
+            project.IsDirty = status.IsDirty;
         }
         catch (Exception ex)
         {
@@ -370,8 +371,9 @@ public partial class MainViewModel
 
         if (success)
         {
-            project.CurrentBranch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
-            project.IsDirty = await _gitService.IsDirtyAsync(project.FolderPath);
+            var status = await _gitService.GetStatusAsync(project.FolderPath);
+            project.CurrentBranch = status.Branch;
+            project.IsDirty = status.IsDirty;
             StatusMessage = $"✅ {project.Name} 已切換到 {project.CurrentBranch}";
             CliScope.Current?.Report(project.Name, "ok", StatusMessage);
             AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] ✅ 分支切換成功: {project.CurrentBranch}");
@@ -392,8 +394,9 @@ public partial class MainViewModel
         project.IsGitRepo = _gitService.IsGitRepository(project.FolderPath);
         if (!project.IsGitRepo) return;
 
-        project.CurrentBranch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
-        project.IsDirty = await _gitService.IsDirtyAsync(project.FolderPath);
+        var status = await _gitService.GetStatusAsync(project.FolderPath);
+        project.CurrentBranch = status.Branch;
+        project.IsDirty = status.IsDirty;
     }
 
     [RelayCommand]
@@ -466,8 +469,9 @@ public partial class MainViewModel
             if (!string.IsNullOrWhiteSpace(result.Output))
                 AppendFrontendLog(project, $"[{DateTime.Now:HH:mm:ss}] {result.Output.Trim()}");
 
-            project.CurrentBranch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
-            project.IsDirty = await _gitService.IsDirtyAsync(project.FolderPath);
+            var status = await _gitService.GetStatusAsync(project.FolderPath);
+            project.CurrentBranch = status.Branch;
+            project.IsDirty = status.IsDirty;
 
             if (result.Success)
             {
@@ -552,8 +556,9 @@ public partial class MainViewModel
         if (!project.IsGitRepo) return;
         try
         {
-            project.CurrentBranch = await _gitService.GetCurrentBranchAsync(folder);
-            project.IsDirty = await _gitService.IsDirtyAsync(folder);
+            var status = await _gitService.GetStatusAsync(folder);
+            project.CurrentBranch = status.Branch;
+            project.IsDirty = status.IsDirty;
         }
         catch (Exception ex)
         {
@@ -676,12 +681,11 @@ public partial class MainViewModel
             if (!isGitRepo) continue;
             try
             {
-                var branch = await _gitService.GetCurrentBranchAsync(project.FolderPath);
-                var isDirty = await _gitService.IsDirtyAsync(project.FolderPath);
+                var status = await _gitService.GetStatusAsync(project.FolderPath);
                 await (Application.Current?.Dispatcher.InvokeAsync(() =>
                 {
-                    project.CurrentBranch = branch;
-                    project.IsDirty = isDirty;
+                    project.CurrentBranch = status.Branch;
+                    project.IsDirty = status.IsDirty;
                 }).Task ?? Task.CompletedTask);
             }
             catch (Exception ex)
