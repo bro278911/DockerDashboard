@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using DockerDashboard.Models;
 
 namespace DockerDashboard.Services;
 
@@ -49,6 +50,42 @@ public class GitService : IGitService
     {
         var (exitCode, output) = await RunGitAsync(folderPath, "status", "--porcelain");
         return exitCode == 0 && !string.IsNullOrWhiteSpace(output);
+    }
+
+    public async Task<GitStatus> GetStatusAsync(string folderPath)
+    {
+        var (exitCode, output) = await RunGitAsync(folderPath, "status", "--porcelain=v2", "--branch");
+        return exitCode == 0 ? ParseStatusV2(output) : new GitStatus(string.Empty, false);
+    }
+
+    /// <summary>解析 `git status --porcelain=v2 --branch`；尚無 commit 時分支名為空字串、detached 時為 HEAD</summary>
+    internal static GitStatus ParseStatusV2(string output)
+    {
+        const string oidPrefix = "# branch.oid ";
+        const string headPrefix = "# branch.head ";
+
+        var branch = string.Empty;
+        var unborn = false;
+        var isDirty = false;
+
+        foreach (var line in output.Split('\n').Select(l => l.TrimEnd('\r')))
+        {
+            if (line.StartsWith(oidPrefix, StringComparison.Ordinal))
+            {
+                unborn = line[oidPrefix.Length..] == "(initial)";
+            }
+            else if (line.StartsWith(headPrefix, StringComparison.Ordinal))
+            {
+                var head = line[headPrefix.Length..];
+                branch = head == "(detached)" ? "HEAD" : head;
+            }
+            else if (line.Length > 0 && !line.StartsWith("# ", StringComparison.Ordinal))
+            {
+                isDirty = true;
+            }
+        }
+
+        return new GitStatus(unborn ? string.Empty : branch, isDirty);
     }
 
     public async Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName)

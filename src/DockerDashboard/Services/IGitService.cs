@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Threading.Tasks;
+using DockerDashboard.Models;
 
 namespace DockerDashboard.Services;
 
@@ -23,6 +24,7 @@ public interface IGitService
     Task<List<string>> GetLocalBranchesAsync(string folderPath);
     Task<List<string>> GetRemoteBranchesAsync(string folderPath);
     Task<bool> IsDirtyAsync(string folderPath);
+    Task<GitStatus> GetStatusAsync(string folderPath);
     Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName);
     Task<GitPullResult> PullAsync(string folderPath, string remoteBranch);
 }

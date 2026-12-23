@@ -306,6 +306,7 @@ public class CliConfirmTests : IDisposable
         public Task<List<string>> GetLocalBranchesAsync(string folderPath) => Task.FromResult(new List<string>());
         public Task<List<string>> GetRemoteBranchesAsync(string folderPath) => Task.FromResult(new List<string>());
         public Task<bool> IsDirtyAsync(string folderPath) => Task.FromResult(false);
+        public Task<GitStatus> GetStatusAsync(string folderPath) => Task.FromResult(new GitStatus("", false));
         public Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName) =>
             Task.FromResult((true, ""));
         public Task<GitPullResult> PullAsync(string folderPath, string remoteBranch) =>

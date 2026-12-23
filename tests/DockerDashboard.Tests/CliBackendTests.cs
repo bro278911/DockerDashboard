@@ -453,6 +453,7 @@ public class CliBackendTests : IDisposable
         public Task<List<string>> GetLocalBranchesAsync(string folderPath) => Task.FromResult(new List<string>(LocalBranches));
         public Task<List<string>> GetRemoteBranchesAsync(string folderPath) => Task.FromResult(new List<string>(RemoteBranches));
         public Task<bool> IsDirtyAsync(string folderPath) => Task.FromResult(Dirty);
+        public Task<GitStatus> GetStatusAsync(string folderPath) => Task.FromResult(new GitStatus(CurrentBranch, Dirty));
         public Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName)
         {
             CheckoutCalls.Add(branchName);
