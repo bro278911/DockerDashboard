@@ -58,8 +58,9 @@ MainWindow
 
 ### ContainerMonitorService 雙迴圈
 
-- **MonitorLoop**：`PeriodicTimer` 定期輪詢 `docker ps` 更新狀態
-- **EventsLoop**：串流 `docker events` 即時偵測容器狀態變化（start/stop/die/kill 等），收到事件後觸發 `ForceRefreshAsync`
+- **MonitorLoop**：定期輪詢 `docker ps` 更新狀態。間隔為 `CurrentPollInterval`：事件串流健康且上次查詢成功時是 `max(設定值, 30 秒)`（`EventDrivenPollFloor`），串流斷線或 `docker ps` 失敗時回到設定值；狀態轉變會喚醒等待中的輪詢。失敗狀態只有「失敗之後才發出」的成功查詢能清除
+- **EventsLoop**：串流 `docker events` 即時偵測容器狀態變化（start/stop/die/kill 等），收到事件後觸發 `ForceRefreshAsync`。串流讀到第一行、或啟動後 5 秒未斷（`EventsHealthyAfter`）才算健康，結束時設回不健康
+- 定期輪詢拉長後，會新增服務到畫面的流程（如 `AddProjectFromFolderAsync`）要自己補一次 `ForceRefreshAsync`，不能等下一輪輪詢
 
 容器崩潰偵測：比對前後快照，若 `Running → Exited/Dead` 則觸發 `ContainerCrashed` 事件，MainViewModel 透過系統匣氣球通知使用者。
 
