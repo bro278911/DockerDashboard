@@ -121,6 +121,107 @@ public class ContainerMonitorServiceTests
         Assert.Equal(TimeSpan.FromSeconds(5), monitor.CurrentPollInterval);
     }
 
+    [Fact]
+    public Task 健康時定期輪詢查詢失敗_用設定間隔重試() => Task.Run(async () =>
+    {
+        var time = new FakeTimeProvider();
+        var cli = new FakeDockerCliService { Containers = [] };
+        using var monitor = new ContainerMonitorService(cli, time);
+        monitor.Start(TimeSpan.FromSeconds(5));
+        monitor.SetEventsHealthy(true);
+        cli.Containers = null;
+        time.Advance(TimeSpan.FromSeconds(5));
+        await cli.WaitForPsCallsAsync(2);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await cli.WaitForPsCallsAsync(3);
+    });
+
+    [Fact]
+    public Task 等待30秒中ForceRefresh查詢失敗_喚醒後用設定間隔重試() => Task.Run(async () =>
+    {
+        var time = new TimerSignalingTimeProvider();
+        var cli = new FakeDockerCliService { Containers = [] };
+        using var monitor = new ContainerMonitorService(cli, time);
+        monitor.Start(TimeSpan.FromSeconds(5));
+        monitor.SetEventsHealthy(true);
+        time.Advance(TimeSpan.FromSeconds(5));
+        await cli.WaitForPsCallsAsync(2);          // 此時正在等 30 秒
+        cli.Containers = null;
+        await monitor.ForceRefreshAsync();         // 第 3 次
+        await cli.WaitForPsCallsAsync(4);          // 被喚醒的輪詢
+        await time.WaitForTimersAsync(TimeSpan.FromSeconds(5), 2);   // 喚醒後的 5 秒等待已掛上
+        time.Advance(TimeSpan.FromSeconds(5));
+        await cli.WaitForPsCallsAsync(5);
+    });
+
+    [Fact]
+    public Task 查詢失敗後成功一次_回到30秒保底() => Task.Run(async () =>
+    {
+        var time = new FakeTimeProvider();
+        var cli = new FakeDockerCliService { Containers = [] };
+        using var monitor = new ContainerMonitorService(cli, time);
+        monitor.Start(TimeSpan.FromSeconds(5));
+        monitor.SetEventsHealthy(true);
+        cli.Containers = null;
+        time.Advance(TimeSpan.FromSeconds(5));
+        await cli.WaitForPsCallsAsync(2);
+        cli.Containers = [];
+        time.Advance(TimeSpan.FromSeconds(5));
+        await cli.WaitForPsCallsAsync(3);
+        Assert.Equal(TimeSpan.FromSeconds(30), monitor.CurrentPollInterval);
+        time.Advance(TimeSpan.FromSeconds(29));
+        Assert.Equal(3, cli.PsCalls);
+        time.Advance(TimeSpan.FromSeconds(1));
+        await cli.WaitForPsCallsAsync(4);
+    });
+
+    [Fact]
+    public async Task 暫停刷新期間的ForceRefresh_不算查詢失敗()
+    {
+        var cli = new FakeDockerCliService { Containers = null };
+        using var monitor = new ContainerMonitorService(cli, new FakeTimeProvider());
+        using var suspension = monitor.SuspendRefreshes();
+        monitor.Start(TimeSpan.FromSeconds(5));    // 暫停中，輪詢迴圈不查 docker
+        monitor.SetEventsHealthy(true);
+
+        Assert.False(await monitor.ForceRefreshAsync());
+
+        Assert.Equal(0, cli.PsCalls);
+        Assert.Equal(TimeSpan.FromSeconds(30), monitor.CurrentPollInterval);
+    }
+
+    // 讓測試能等到「某個長度的計時器已掛上」，喚醒後才前進時間不會落空
+    private sealed class TimerSignalingTimeProvider : FakeTimeProvider
+    {
+        private readonly object _lock = new();
+        private readonly Dictionary<(TimeSpan, int), TaskCompletionSource> _waiters = new();
+        private readonly Dictionary<TimeSpan, int> _counts = new();
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            lock (_lock)
+            {
+                var count = _counts[dueTime] = _counts.GetValueOrDefault(dueTime) + 1;
+                Waiter((dueTime, count)).TrySetResult();
+            }
+            return timer;
+        }
+
+        public Task WaitForTimersAsync(TimeSpan dueTime, int count)
+        {
+            lock (_lock)
+                return Waiter((dueTime, count)).Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        private TaskCompletionSource Waiter((TimeSpan, int) key)
+        {
+            if (!_waiters.TryGetValue(key, out var waiter))
+                _waiters[key] = waiter = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return waiter;
+        }
+    }
+
     private sealed class FakeDockerCliService : IDockerCliService
     {
         private readonly object _psLock = new();

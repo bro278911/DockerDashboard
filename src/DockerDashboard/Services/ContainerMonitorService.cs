@@ -22,6 +22,7 @@ public class ContainerMonitorService : IDisposable
     private readonly object _pollLock = new();
     private TimeSpan _pollInterval;
     private bool _eventsHealthy;
+    private bool _lastQueryFailed;
     private CancellationTokenSource? _pollWakeCts;
     private CancellationTokenSource? _cts;
     private Task? _monitorTask;
@@ -47,7 +48,9 @@ public class ContainerMonitorService : IDisposable
         get
         {
             lock (_pollLock)
-                return _eventsHealthy && _pollInterval < EventDrivenPollFloor ? EventDrivenPollFloor : _pollInterval;
+                return _eventsHealthy && !_lastQueryFailed && _pollInterval < EventDrivenPollFloor
+                    ? EventDrivenPollFloor
+                    : _pollInterval;
         }
     }
 
@@ -63,11 +66,27 @@ public class ContainerMonitorService : IDisposable
         }
     }
 
+    // docker ps 失敗後改回設定間隔，直到成功一次；否則崩潰通知最晚要等到保底間隔
+    private void SetQueryFailed(bool failed)
+    {
+        lock (_pollLock)
+        {
+            var wasFailed = _lastQueryFailed;
+            _lastQueryFailed = failed;
+            if (!wasFailed && failed && _eventsHealthy)
+                _ = _pollWakeCts?.CancelAsync();
+        }
+    }
+
     public void Start(TimeSpan interval)
     {
         Stop();
-        SetEventsHealthy(false);
-        _pollInterval = interval;
+        lock (_pollLock)
+        {
+            _eventsHealthy = false;
+            _lastQueryFailed = false;
+            _pollInterval = interval;
+        }
         _cts = new CancellationTokenSource();
         _monitorTask = MonitorLoop(_cts.Token);
         _eventsTask = EventsLoop(_cts.Token);
@@ -122,6 +141,7 @@ public class ContainerMonitorService : IDisposable
                 }
 
                 var containers = await _dockerCli.GetRunningContainersAsync(ct);
+                SetQueryFailed(containers == null);
                 // docker ps 失敗回 null：跳過本輪，避免整批誤判為停止（狀態燈全紅閃爍）
                 if (containers != null)
                 {
@@ -142,16 +162,15 @@ public class ContainerMonitorService : IDisposable
         }
     }
 
-    // 等下一輪輪詢；事件串流轉為不健康時提早返回
+    // 等下一輪輪詢；事件串流轉為不健康、或查詢轉為失敗時提早返回
     private async Task WaitForNextPollAsync(CancellationToken ct)
     {
-        // 舊迴圈（已 Stop）不得覆蓋新迴圈的喚醒來源
-        ct.ThrowIfCancellationRequested();
-
         using var wake = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Task delay;
         lock (_pollLock)
         {
+            // 舊迴圈（已 Stop）不得覆蓋新迴圈的喚醒來源：取消檢查與發布須在同一把鎖內
+            ct.ThrowIfCancellationRequested();
             _pollWakeCts = wake;
             delay = Task.Delay(CurrentPollInterval, _timeProvider, wake.Token);
         }
@@ -297,6 +316,7 @@ public class ContainerMonitorService : IDisposable
             }
 
             var containers = await _dockerCli.GetRunningContainersAsync();
+            SetQueryFailed(containers == null);
             if (containers == null) return false;
             DetectCrashes(containers);
             ContainersUpdated?.Invoke(containers);
