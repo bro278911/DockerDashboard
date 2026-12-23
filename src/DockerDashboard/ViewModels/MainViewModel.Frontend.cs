@@ -673,12 +673,14 @@ public partial class MainViewModel
 
     private async Task RefreshFrontendBranchesAsync()
     {
-        foreach (var project in InternalProjects.Concat(ExternalProjects).ToList())
+        await Task.WhenAll(InternalProjects.Concat(ExternalProjects).ToList().Select(RefreshOne));
+
+        async Task RefreshOne(FrontendProject project)
         {
             var isGitRepo = _gitService.IsGitRepository(project.FolderPath);
             await (Application.Current?.Dispatcher.InvokeAsync(() => project.IsGitRepo = isGitRepo).Task
                    ?? Task.CompletedTask);
-            if (!isGitRepo) continue;
+            if (!isGitRepo) return;
             try
             {
                 var status = await _gitService.GetStatusAsync(project.FolderPath);
