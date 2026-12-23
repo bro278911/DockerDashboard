@@ -50,6 +50,8 @@ public static class FastDevComposeGenerator
         // 指向不存在的 manifest：staticwebassets.runtime.json 內是 host Windows 路徑，容器載入會 crash（The path must be absolute）；
         // 設此值讓 .NET 找不到就跳過，app 照跑、wwwroot 仍由 UseStaticFiles 提供
         sb.AppendLine("      - ASPNETCORE_STATICWEBASSETS=/app/__nostaticwebassets__.json");
+        // Web SDK 預設 Server GC，本機同時跑十多個服務時每個都依核心數配 heap；改 Workstation GC 降低閒置記憶體（實測單一服務閒置 43 MiB → 28.5 MiB）
+        sb.AppendLine("      - DOTNET_gcServer=0");
         sb.AppendLine($"    entrypoint: [\"dotnet\", \"{dll}\", \"--additionalProbingPath\", \"/.nuget/packages\"]");
         return sb.ToString();
     }
