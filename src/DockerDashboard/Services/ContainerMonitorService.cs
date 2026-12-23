@@ -11,9 +11,18 @@ namespace DockerDashboard.Services;
 
 public class ContainerMonitorService : IDisposable
 {
+    // 事件串流健康時，定期輪詢只當保底
+    internal static readonly TimeSpan EventDrivenPollFloor = TimeSpan.FromSeconds(30);
+    // 串流存活這麼久（或讀到第一行）才算健康
+    internal static readonly TimeSpan EventsHealthyAfter = TimeSpan.FromSeconds(5);
+
     private readonly IDockerCliService _dockerCli;
+    private readonly TimeProvider _timeProvider;
     private readonly object _stateLock = new();
-    private PeriodicTimer? _timer;
+    private readonly object _pollLock = new();
+    private TimeSpan _pollInterval;
+    private bool _eventsHealthy;
+    private CancellationTokenSource? _pollWakeCts;
     private CancellationTokenSource? _cts;
     private Task? _monitorTask;
     private Task? _eventsTask;
@@ -27,16 +36,39 @@ public class ContainerMonitorService : IDisposable
     public event Action<List<ContainerInfo>>? ContainersUpdated;
     public event Action<string, ContainerStatus>? ContainerCrashed;
 
-    public ContainerMonitorService(IDockerCliService dockerCli)
+    public ContainerMonitorService(IDockerCliService dockerCli, TimeProvider? timeProvider = null)
     {
         _dockerCli = dockerCli;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+    }
+
+    internal TimeSpan CurrentPollInterval
+    {
+        get
+        {
+            lock (_pollLock)
+                return _eventsHealthy && _pollInterval < EventDrivenPollFloor ? EventDrivenPollFloor : _pollInterval;
+        }
+    }
+
+    internal void SetEventsHealthy(bool healthy)
+    {
+        lock (_pollLock)
+        {
+            var wasHealthy = _eventsHealthy;
+            _eventsHealthy = healthy;
+            // CancelAsync：不在持鎖的呼叫堆疊上直接續跑輪詢迴圈
+            if (wasHealthy && !healthy)
+                _ = _pollWakeCts?.CancelAsync();
+        }
     }
 
     public void Start(TimeSpan interval)
     {
         Stop();
+        SetEventsHealthy(false);
+        _pollInterval = interval;
         _cts = new CancellationTokenSource();
-        _timer = new PeriodicTimer(interval);
         _monitorTask = MonitorLoop(_cts.Token);
         _eventsTask = EventsLoop(_cts.Token);
     }
@@ -47,8 +79,6 @@ public class ContainerMonitorService : IDisposable
         CancelEventRefreshDebounce();
         _eventsProcess?.Dispose();
         _eventsProcess = null;
-        _timer?.Dispose();
-        _timer = null;
         _monitorTask = null;
         _eventsTask = null;
         _cts?.Dispose();
@@ -75,8 +105,6 @@ public class ContainerMonitorService : IDisposable
 
         _monitorTask = null;
         _eventsTask = null;
-        _timer?.Dispose();
-        _timer = null;
         _cts?.Dispose();
         _cts = null;
     }
@@ -89,8 +117,7 @@ public class ContainerMonitorService : IDisposable
             {
                 if (IsRefreshSuspended())
                 {
-                    if (_timer != null)
-                        await _timer.WaitForNextTickAsync(ct);
+                    await WaitForNextPollAsync(ct);
                     continue;
                 }
 
@@ -102,8 +129,7 @@ public class ContainerMonitorService : IDisposable
                     ContainersUpdated?.Invoke(containers);
                 }
 
-                if (_timer != null)
-                    await _timer.WaitForNextTickAsync(ct);
+                await WaitForNextPollAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -116,11 +142,44 @@ public class ContainerMonitorService : IDisposable
         }
     }
 
+    // 等下一輪輪詢；事件串流轉為不健康時提早返回
+    private async Task WaitForNextPollAsync(CancellationToken ct)
+    {
+        // 舊迴圈（已 Stop）不得覆蓋新迴圈的喚醒來源
+        ct.ThrowIfCancellationRequested();
+
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task delay;
+        lock (_pollLock)
+        {
+            _pollWakeCts = wake;
+            delay = Task.Delay(CurrentPollInterval, _timeProvider, wake.Token);
+        }
+
+        try
+        {
+            await delay;
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            lock (_pollLock)
+            {
+                if (ReferenceEquals(_pollWakeCts, wake))
+                    _pollWakeCts = null;
+            }
+        }
+    }
+
     private async Task EventsLoop(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             ProcessStream? stream = null;
+            var markedHealthy = false;
+            using var healthyCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             try
             {
                 stream = _dockerCli.StartDockerEvents();
@@ -129,11 +188,17 @@ public class ContainerMonitorService : IDisposable
 
                 _eventsProcess = stream;
                 var reader = stream.StandardOutput;
+                var healthyDelay = Task.Delay(EventsHealthyAfter, _timeProvider, healthyCts.Token);
 
                 while (!ct.IsCancellationRequested)
                 {
-                    var line = await reader.ReadLineAsync(ct);
+                    var read = reader.ReadLineAsync(ct).AsTask();
+                    if (!markedHealthy && await Task.WhenAny(read, healthyDelay) == healthyDelay)
+                        MarkHealthy();
+
+                    var line = await read;
                     if (line == null) break;
+                    MarkHealthy();
 
                     if (IsContainerStateEvent(line))
                     {
@@ -151,6 +216,10 @@ public class ContainerMonitorService : IDisposable
             }
             finally
             {
+                healthyCts.Cancel();
+                // 啟動即失敗的串流不喚醒輪詢；已 Stop 的舊迴圈不動新狀態
+                if (markedHealthy && !ct.IsCancellationRequested)
+                    SetEventsHealthy(false);
                 stream?.Dispose();
                 if (ReferenceEquals(_eventsProcess, stream))
                     _eventsProcess = null;
@@ -158,8 +227,15 @@ public class ContainerMonitorService : IDisposable
 
             if (!ct.IsCancellationRequested)
             {
-                try { await Task.Delay(3000, ct); }
+                try { await Task.Delay(TimeSpan.FromSeconds(3), _timeProvider, ct); }
                 catch (OperationCanceledException) { break; }
+            }
+
+            void MarkHealthy()
+            {
+                if (markedHealthy || ct.IsCancellationRequested) return;
+                markedHealthy = true;
+                SetEventsHealthy(true);
             }
         }
     }
@@ -253,8 +329,6 @@ public class ContainerMonitorService : IDisposable
         CancelEventRefreshDebounce();
         _eventsProcess?.Dispose();
         _eventsProcess = null;
-        _timer?.Dispose();
-        _timer = null;
 
         var pending = new[] { _monitorTask, _eventsTask }
             .Where(t => t is { IsCompleted: false })
