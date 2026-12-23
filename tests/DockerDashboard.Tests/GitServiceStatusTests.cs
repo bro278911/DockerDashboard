@@ -65,7 +65,12 @@ public class GitServiceStatusTests : IDisposable
         RunGit(_root, "init", "-b", "main");
         RunGit(_root, "config", "user.email", "test@example.com");
         RunGit(_root, "config", "user.name", "Test");
+
+        // 尚無 commit：空 repo 與有未追蹤檔各比一次
+        await AssertSameAsOldMethodsAsync();
         File.WriteAllText(Path.Combine(_root, "a.txt"), "base\n");
+        await AssertSameAsOldMethodsAsync();
+
         RunGit(_root, "add", "a.txt");
         RunGit(_root, "commit", "-m", "init");
 
