@@ -24,7 +24,7 @@ public class GitService : IGitService
 
     public async Task<List<string>> GetLocalBranchesAsync(string folderPath)
     {
-        var (exitCode, output) = await RunGitAsync(folderPath, "branch", "--format=%(refname:short)");
+        var (exitCode, output) = await RunGitAsync(folderPath, "branch", "--format=%(refname:lstrip=2)");
         if (exitCode != 0) return [];
 
         return output

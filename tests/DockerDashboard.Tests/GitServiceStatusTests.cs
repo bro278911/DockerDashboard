@@ -87,6 +87,21 @@ public class GitServiceStatusTests : IDisposable
     public async System.Threading.Tasks.Task GetStatusAsync_非git目錄回空且不dirty()
         => Assert.Equal(new GitStatus("", false), await _sut.GetStatusAsync(_root));
 
+    // 分支切換視窗用字串比對標示目前分支，兩邊的分支名格式必須一致
+    [Fact]
+    public async System.Threading.Tasks.Task GetLocalBranchesAsync_有同名tag時仍包含目前分支()
+    {
+        RunGit(_root, "init", "-b", "main");
+        RunGit(_root, "config", "user.email", "test@example.com");
+        RunGit(_root, "config", "user.name", "Test");
+        RunGit(_root, "commit", "--allow-empty", "-m", "init");
+        RunGit(_root, "tag", "main");
+
+        var status = await _sut.GetStatusAsync(_root);
+
+        Assert.Contains(status.Branch, await _sut.GetLocalBranchesAsync(_root));
+    }
+
     private async System.Threading.Tasks.Task AssertSameAsOldMethodsAsync()
     {
         var status = await _sut.GetStatusAsync(_root);
