@@ -190,6 +190,31 @@ public class ContainerMonitorServiceTests
         Assert.Equal(TimeSpan.FromSeconds(30), monitor.CurrentPollInterval);
     }
 
+    [Fact]
+    public async Task 失敗前發出的查詢後來成功_不清除失敗狀態()
+    {
+        var time = new TimerSignalingTimeProvider();
+        var cli = new FakeDockerCliService { Containers = [] };
+        using var monitor = new ContainerMonitorService(cli, time);
+        monitor.Start(TimeSpan.FromSeconds(5));
+        monitor.SetEventsHealthy(true);
+
+        var held = new TaskCompletionSource<List<ContainerInfo>?>();
+        cli.HoldNextPs = held;
+        var queryA = monitor.ForceRefreshAsync();                    // A 已發出、尚未返回
+        cli.Containers = null;
+        Assert.False(await monitor.ForceRefreshAsync());             // B 回 null
+        await time.WaitForTimersAsync(TimeSpan.FromSeconds(5), 2);   // 被喚醒的輪詢也查完（null）並掛上等待
+
+        held.SetResult([]);
+        Assert.True(await queryA);
+        Assert.Equal(TimeSpan.FromSeconds(5), monitor.CurrentPollInterval);
+
+        cli.Containers = [];
+        Assert.True(await monitor.ForceRefreshAsync());              // 失敗之後才發出的查詢
+        Assert.Equal(TimeSpan.FromSeconds(30), monitor.CurrentPollInterval);
+    }
+
     // 讓測試能等到「某個長度的計時器已掛上」，喚醒後才前進時間不會落空
     private sealed class TimerSignalingTimeProvider : FakeTimeProvider
     {
@@ -229,6 +254,8 @@ public class ContainerMonitorServiceTests
 
         public List<ContainerInfo>? Containers { get; set; }
         public int PsCalls { get; private set; }
+        // 讓下一次 docker ps 卡住，由測試放行
+        public TaskCompletionSource<List<ContainerInfo>?>? HoldNextPs { get; set; }
 
         // 5 秒真實逾時只是失敗保險，避免測試卡死
         public Task WaitForPsCallsAsync(int n)
@@ -253,9 +280,14 @@ public class ContainerMonitorServiceTests
 
         public Task<List<ContainerInfo>?> GetRunningContainersAsync(CancellationToken ct = default)
         {
+            var result = Containers;
+            TaskCompletionSource<List<ContainerInfo>?>? hold;
             lock (_psLock)
+            {
+                (hold, HoldNextPs) = (HoldNextPs, null);
                 PsWaiter(++PsCalls).TrySetResult();
-            return Task.FromResult(Containers);
+            }
+            return hold?.Task ?? Task.FromResult(result);
         }
 
         public ProcessStream StartComposeLogStream(string workingDirectory, string serviceName) => throw new NotSupportedException();

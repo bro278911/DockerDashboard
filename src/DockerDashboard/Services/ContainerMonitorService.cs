@@ -23,6 +23,9 @@ public class ContainerMonitorService : IDisposable
     private TimeSpan _pollInterval;
     private bool _eventsHealthy;
     private bool _lastQueryFailed;
+    private long _issuedQueries;
+    // 最近一次失敗完成時已發出的最大序號；不大於它的查詢成功也不算數
+    private long _failedThroughQuery;
     private CancellationTokenSource? _pollWakeCts;
     private CancellationTokenSource? _cts;
     private Task? _monitorTask;
@@ -66,14 +69,28 @@ public class ContainerMonitorService : IDisposable
         }
     }
 
-    // docker ps 失敗後改回設定間隔，直到成功一次；否則崩潰通知最晚要等到保底間隔
-    private void SetQueryFailed(bool failed)
+    private long BeginQuery()
+    {
+        lock (_pollLock)
+            return ++_issuedQueries;
+    }
+
+    // docker ps 失敗後改回設定間隔，直到失敗之後才發出的查詢成功；否則崩潰通知最晚要等到保底間隔
+    private void CompleteQuery(long query, bool failed)
     {
         lock (_pollLock)
         {
+            if (!failed)
+            {
+                if (query > _failedThroughQuery)
+                    _lastQueryFailed = false;
+                return;
+            }
+
             var wasFailed = _lastQueryFailed;
-            _lastQueryFailed = failed;
-            if (!wasFailed && failed && _eventsHealthy)
+            _lastQueryFailed = true;
+            _failedThroughQuery = _issuedQueries;
+            if (!wasFailed && _eventsHealthy)
                 _ = _pollWakeCts?.CancelAsync();
         }
     }
@@ -85,6 +102,7 @@ public class ContainerMonitorService : IDisposable
         {
             _eventsHealthy = false;
             _lastQueryFailed = false;
+            _failedThroughQuery = 0;
             _pollInterval = interval;
         }
         _cts = new CancellationTokenSource();
@@ -140,8 +158,9 @@ public class ContainerMonitorService : IDisposable
                     continue;
                 }
 
+                var query = BeginQuery();
                 var containers = await _dockerCli.GetRunningContainersAsync(ct);
-                SetQueryFailed(containers == null);
+                CompleteQuery(query, containers == null);
                 // docker ps 失敗回 null：跳過本輪，避免整批誤判為停止（狀態燈全紅閃爍）
                 if (containers != null)
                 {
@@ -315,8 +334,9 @@ public class ContainerMonitorService : IDisposable
                 return false;
             }
 
+            var query = BeginQuery();
             var containers = await _dockerCli.GetRunningContainersAsync();
-            SetQueryFailed(containers == null);
+            CompleteQuery(query, containers == null);
             if (containers == null) return false;
             DetectCrashes(containers);
             ContainersUpdated?.Invoke(containers);
