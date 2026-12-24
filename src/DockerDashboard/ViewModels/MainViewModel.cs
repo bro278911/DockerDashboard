@@ -352,6 +352,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
         Projects.Add(project);
         _ = RefreshAvailableEnvironmentsAsync([project]);
+        // 事件串流正常時定期輪詢間隔是 30 秒，不立刻查一次新專案的服務狀態要等到下一輪
+        await _monitor.ForceRefreshAsync();
         return null;
     }
 

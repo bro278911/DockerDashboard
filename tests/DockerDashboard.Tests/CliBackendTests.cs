@@ -485,6 +485,29 @@ public class CliBackendTests : IDisposable
         Assert.Contains(dir, (await _settings.LoadAsync()).ImportedFolders);
     }
 
+    // 事件串流正常時定期輪詢間隔是 30 秒，匯入後不立刻查一次，新服務的狀態要等到下一輪才出現
+    [Fact]
+    public async Task import成功後立刻查詢容器狀態()
+    {
+        var dir = MakeImportable("delta");
+
+        await Run("import " + dir);
+
+        Assert.True(_cli.PsEntered.Task.IsCompleted);
+    }
+
+    // IsDockerAvailable 只在啟動時賦值，GUI 先於 Docker 啟動時會一直是 false
+    [Fact]
+    public async Task import時Docker標記未連線_仍查詢容器狀態()
+    {
+        _vm.IsDockerAvailable = false;
+        var dir = MakeImportable("epsilon");
+
+        await Run("import " + dir);
+
+        Assert.True(_cli.PsEntered.Task.IsCompleted);
+    }
+
     [Fact]
     public async Task import已匯入回0不重複()
     {
