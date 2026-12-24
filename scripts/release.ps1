@@ -101,7 +101,7 @@ Write-Ok "Cleaned"
 
 # --- dotnet publish ---
 Write-Step "dotnet publish (Release, win-x64)"
-dotnet publish src/DockerDashboard -c Release -r win-x64 --self-contained false -o publish/
+dotnet publish src/DockerDashboard -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o publish/
 if ($LASTEXITCODE -ne 0) {
     Write-Fail "dotnet publish failed"
 }
