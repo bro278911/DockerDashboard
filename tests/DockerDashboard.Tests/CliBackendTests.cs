@@ -496,6 +496,18 @@ public class CliBackendTests : IDisposable
         Assert.True(_cli.PsEntered.Task.IsCompleted);
     }
 
+    // IsDockerAvailable 只在啟動時賦值，GUI 先於 Docker 啟動時會一直是 false
+    [Fact]
+    public async Task import時Docker標記未連線_仍查詢容器狀態()
+    {
+        _vm.IsDockerAvailable = false;
+        var dir = MakeImportable("epsilon");
+
+        await Run("import " + dir);
+
+        Assert.True(_cli.PsEntered.Task.IsCompleted);
+    }
+
     [Fact]
     public async Task import已匯入回0不重複()
     {

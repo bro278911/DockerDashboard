@@ -26,6 +26,8 @@ public class ContainerMonitorService : IDisposable
     private long _issuedQueries;
     // 最近一次失敗完成時已發出的最大序號；不大於它的查詢成功也不算數
     private long _failedThroughQuery;
+    private readonly object _publishLock = new();
+    private long _publishedQuery;
     private CancellationTokenSource? _pollWakeCts;
     private CancellationTokenSource? _cts;
     private Task? _monitorTask;
@@ -163,10 +165,7 @@ public class ContainerMonitorService : IDisposable
                 CompleteQuery(query, containers == null);
                 // docker ps 失敗回 null：跳過本輪，避免整批誤判為停止（狀態燈全紅閃爍）
                 if (containers != null)
-                {
-                    DetectCrashes(containers);
-                    ContainersUpdated?.Invoke(containers);
-                }
+                    Publish(query, containers);
 
                 await WaitForNextPollAsync(ct);
             }
@@ -278,7 +277,7 @@ public class ContainerMonitorService : IDisposable
         }
     }
 
-    private static bool IsContainerStateEvent(string json)
+    internal static bool IsContainerStateEvent(string json)
     {
         try
         {
@@ -286,11 +285,24 @@ public class ContainerMonitorService : IDisposable
             if (doc.RootElement.TryGetProperty("Action", out var action))
             {
                 var act = action.GetString() ?? "";
-                return act is "start" or "stop" or "die" or "kill" or "pause" or "unpause" or "restart";
+                return act is "start" or "stop" or "die" or "kill" or "pause" or "unpause" or "restart"
+                    or "create" or "destroy" or "rename";
             }
         }
         catch { }
         return false;
+    }
+
+    // 定期輪詢與事件刷新會並行；較舊的查詢較晚返回時丟棄，否則畫面回到舊狀態、崩潰通知重複
+    private void Publish(long query, List<ContainerInfo> containers)
+    {
+        lock (_publishLock)
+        {
+            if (query < _publishedQuery) return;
+            _publishedQuery = query;
+            DetectCrashes(containers);
+            ContainersUpdated?.Invoke(containers);
+        }
     }
 
     private void DetectCrashes(List<ContainerInfo> containers)
@@ -338,8 +350,7 @@ public class ContainerMonitorService : IDisposable
             var containers = await _dockerCli.GetRunningContainersAsync();
             CompleteQuery(query, containers == null);
             if (containers == null) return false;
-            DetectCrashes(containers);
-            ContainersUpdated?.Invoke(containers);
+            Publish(query, containers);
             return true;
         }
         catch (Exception ex)

@@ -215,6 +215,35 @@ public class ContainerMonitorServiceTests
         Assert.Equal(TimeSpan.FromSeconds(30), monitor.CurrentPollInterval);
     }
 
+    [Fact]
+    public async Task 較舊的查詢較晚返回_不覆蓋較新的結果()
+    {
+        var cli = new FakeDockerCliService { Containers = [] };
+        using var monitor = new ContainerMonitorService(cli, new TimerSignalingTimeProvider());
+        List<ContainerInfo>? last = null;
+        monitor.ContainersUpdated += c => last = c;
+        monitor.Start(TimeSpan.FromSeconds(5));
+
+        var held = new TaskCompletionSource<List<ContainerInfo>?>();
+        cli.HoldNextPs = held;
+        var older = monitor.ForceRefreshAsync();
+        var newer = new List<ContainerInfo> { new() { Names = "svc", State = "exited" } };
+        cli.Containers = newer;
+        Assert.True(await monitor.ForceRefreshAsync());
+
+        held.SetResult([new() { Names = "svc", State = "running" }]);
+        Assert.True(await older);
+        Assert.Same(newer, last);
+    }
+
+    // 這三種事件只改變容器清單，不立刻刷新要等到保底輪詢（最久 30 秒）
+    [Theory]
+    [InlineData("create")]
+    [InlineData("destroy")]
+    [InlineData("rename")]
+    public void 容器增刪改名事件_觸發刷新(string action) =>
+        Assert.True(ContainerMonitorService.IsContainerStateEvent($$"""{"Action":"{{action}}"}"""));
+
     // 讓測試能等到「某個長度的計時器已掛上」，喚醒後才前進時間不會落空
     private sealed class TimerSignalingTimeProvider : FakeTimeProvider
     {
