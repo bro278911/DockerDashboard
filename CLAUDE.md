@@ -91,7 +91,7 @@ MainWindow
 
 每個專案可在右鍵「環境」切換 Development／Stage／Production（`AppSettings.ProjectEnvironments`，缺項 = Development；`AllowProductionEnvironment` 預設關，關閉時不列 Production、載入時已存的 Production 回落 Development）。可選項目由 `ProjectEnvironment.DetectAvailable` 掃各 csproj 目錄的 `appsettings.<Env>.json` 決定（背景執行緒）。
 
-- `FastDevComposeGenerator.ServiceOverrideBlock` 依環境寫 `ASPNETCORE_ENVIRONMENT`；非 Development 且有憑證時另寫 `AZURE_TENANT_ID/CLIENT_ID/CLIENT_SECRET`（`$` 跳脫成 `$$`）。Development 輸出與舊版逐字相同。
+- `FastDevComposeGenerator.ServiceOverrideBlock` 依環境寫 `ASPNETCORE_ENVIRONMENT`；非 Development 且有憑證時另寫 `AZURE_TENANT_ID/CLIENT_ID/CLIENT_SECRET`（`$` 跳脫成 `$$`）。所有環境另寫 `DOTNET_gcServer=0`（Workstation GC，降低本機多服務的記憶體）。
 - 憑證由 `EnvironmentCredentialResolver` 讀服務自己的 `appsettings.<Env>.json` 的 `AppRegistration`，缺欄位時退到同目錄其他服務（AuthenticationBackend 優先）。找不到只記警告、不寫 AZURE_*。憑證值不得進日誌：compose 輸出經 `RedactSecrets` 遮蔽。
 - 切到 Production 與以 Production 啟動（`StartServicesAsync` 非 exitFastDev）都走 `ConfirmProductionEnvironment` 二次確認，批次啟動（`StartServicesByDirectoryAsync`）的確認在 Port 衝突停止服務之前、整批只問一次；熱重載與離開 Fast Dev 不重問。`AllowProductionEnvironment` 關閉時直接拒絕切到 Production。環境只影響 Fast Dev 的 .NET 服務，切換後需重啟（重建容器）才生效，由使用者決定是否立刻重啟。
 - 「待重啟」標示（`EnvironmentPendingRestart`）由 `RefreshEnvironmentPending` 計算：專案內任一在跑的 Fast Dev 服務，其 `AppliedEnvironment`（容器實際套用的環境，啟動成功時寫入 `AppSettings.AppliedEnvironments`，缺項 = Development）不等於專案選定環境即為待重啟，所以跨目錄分批重啟、重開 App 後都能正確判斷。

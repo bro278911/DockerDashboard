@@ -127,4 +127,16 @@ public class FastDevComposeGeneratorTests
         // compose 會把 $$ 還原成字面 $
         Assert.Contains("AZURE_CLIENT_SECRET=ab$$c'd:e", env);
     }
+
+    [Theory]
+    [InlineData(ProjectEnvironment.Development)]
+    [InlineData(ProjectEnvironment.Stage)]
+    [InlineData(ProjectEnvironment.Production)]
+    public void ServiceOverrideBlock_各環境都改用WorkstationGC(string environment)
+    {
+        var block = FastDevComposeGenerator.ServiceOverrideBlock(
+            "orderbackend", SampleConfig(), @"D:\CMPBackend\OrderBackend", @"C:\Users\me\.nuget\packages", environment);
+
+        Assert.Contains("      - DOTNET_gcServer=0\n", block.Replace("\r\n", "\n"));
+    }
 }
