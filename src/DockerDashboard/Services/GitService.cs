@@ -54,8 +54,12 @@ public class GitService : IGitService
 
     public async Task<GitStatus> GetStatusAsync(string folderPath)
     {
-        var (exitCode, output) = await RunGitAsync(folderPath, "status", "--porcelain=v2", "--branch");
-        return exitCode == 0 ? ParseStatusV2(output) : new GitStatus(string.Empty, false);
+        // --no-ahead-behind：不算領先／落後 commit 數，分支差距大的 repo 省下一半以上時間
+        var (exitCode, output) = await RunGitAsync(folderPath, "status", "--porcelain=v2", "--branch", "--no-ahead-behind");
+        if (exitCode == 0) return ParseStatusV2(output);
+
+        // status 失敗（如 index 損毀）時分支仍查得到，不讓分支名跟著消失
+        return new GitStatus(await GetCurrentBranchAsync(folderPath), false);
     }
 
     /// <summary>解析 `git status --porcelain=v2 --branch`；尚無 commit 時分支名為空字串、detached 時為 HEAD</summary>

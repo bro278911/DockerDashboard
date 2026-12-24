@@ -422,7 +422,7 @@ public partial class MainViewModel
             if (CliScope.Current is { } cli)
             {
                 // CLI 不開選擇視窗：pull 目前分支對應的遠端分支
-                var current = await _gitService.GetCurrentBranchAsync(project.FolderPath);
+                var current = (await _gitService.GetStatusAsync(project.FolderPath)).Branch;
                 var matched = FindRemoteOfBranch(remoteBranches, current);
                 if (matched == null)
                 {

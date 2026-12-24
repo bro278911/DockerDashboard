@@ -59,6 +59,23 @@ public class GitServiceStatusTests : IDisposable
     public void ParseStatusV2_CRLF換行照樣解析()
         => Assert.Equal(new GitStatus("main", false), GitService.ParseStatusV2("# branch.oid 1748a8b\r\n# branch.head main\r\n"));
 
+    // index 損毀時 git status 會失敗，但目前分支仍查得到；分支名不能跟著消失
+    [Fact]
+    public async System.Threading.Tasks.Task GetStatusAsync_status失敗時仍回分支名()
+    {
+        RunGit(_root, "init", "-b", "main");
+        RunGit(_root, "config", "user.email", "test@example.com");
+        RunGit(_root, "config", "user.name", "Test");
+        File.WriteAllText(Path.Combine(_root, "a.txt"), "base\n");
+        RunGit(_root, "add", "a.txt");
+        RunGit(_root, "commit", "-m", "init");
+        File.WriteAllText(Path.Combine(_root, ".git", "index"), "corrupt");
+
+        var status = await _sut.GetStatusAsync(_root);
+
+        Assert.Equal("main", status.Branch);
+    }
+
     [Fact]
     public async System.Threading.Tasks.Task GetStatusAsync_與舊方法結果一致()
     {
