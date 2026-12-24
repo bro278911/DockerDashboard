@@ -24,3 +24,7 @@ jobs:
       # 測試專案不參考 CLI 專案，不另外建置就沒人編它
       - name: Build CLI
         run: dotnet build src/DockerDashboard.Cli -c Release
+
+      # 發行版用 ReadyToRun 預編譯，PR 階段先跑一次，編不過不要等到發版才知道
+      - name: Publish (ReadyToRun)
+        run: dotnet publish src/DockerDashboard -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o publish-check

@@ -327,11 +327,9 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (_gitService.IsGitRepository(folderPath))
         {
             project.IsGitRepo = true;
-            var branchTask = _gitService.GetCurrentBranchAsync(folderPath);
-            var dirtyTask = _gitService.IsDirtyAsync(folderPath);
-            await Task.WhenAll(branchTask, dirtyTask);
-            project.CurrentBranch = branchTask.Result;
-            project.IsDirty = dirtyTask.Result;
+            var status = await _gitService.GetStatusAsync(folderPath);
+            project.CurrentBranch = status.Branch;
+            project.IsDirty = status.IsDirty;
         }
 
         return project;

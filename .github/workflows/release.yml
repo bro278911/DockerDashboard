@@ -70,7 +70,7 @@ jobs:
 
       - name: Publish
         if: steps.ver.outputs.skip == 'false'
-        run: dotnet publish src/DockerDashboard -c Release -r win-x64 --self-contained false -o publish "-p:Version=${{ steps.ver.outputs.version }}"
+        run: dotnet publish src/DockerDashboard -c Release -r win-x64 --self-contained false -p:PublishReadyToRun=true -o publish "-p:Version=${{ steps.ver.outputs.version }}"
 
       - name: Publish CLI
         if: steps.ver.outputs.skip == 'false'

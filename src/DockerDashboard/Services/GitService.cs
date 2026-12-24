@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using DockerDashboard.Models;
 
 namespace DockerDashboard.Services;
 
@@ -23,7 +24,7 @@ public class GitService : IGitService
 
     public async Task<List<string>> GetLocalBranchesAsync(string folderPath)
     {
-        var (exitCode, output) = await RunGitAsync(folderPath, "branch", "--format=%(refname:short)");
+        var (exitCode, output) = await RunGitAsync(folderPath, "branch", "--format=%(refname:lstrip=2)");
         if (exitCode != 0) return [];
 
         return output
@@ -49,6 +50,46 @@ public class GitService : IGitService
     {
         var (exitCode, output) = await RunGitAsync(folderPath, "status", "--porcelain");
         return exitCode == 0 && !string.IsNullOrWhiteSpace(output);
+    }
+
+    public async Task<GitStatus> GetStatusAsync(string folderPath)
+    {
+        // --no-ahead-behind：不算領先／落後 commit 數，分支差距大的 repo 省下一半以上時間
+        var (exitCode, output) = await RunGitAsync(folderPath, "status", "--porcelain=v2", "--branch", "--no-ahead-behind");
+        if (exitCode == 0) return ParseStatusV2(output);
+
+        // status 失敗（如 index 損毀）時分支仍查得到，不讓分支名跟著消失
+        return new GitStatus(await GetCurrentBranchAsync(folderPath), false);
+    }
+
+    /// <summary>解析 `git status --porcelain=v2 --branch`；尚無 commit 時分支名為空字串、detached 時為 HEAD</summary>
+    internal static GitStatus ParseStatusV2(string output)
+    {
+        const string oidPrefix = "# branch.oid ";
+        const string headPrefix = "# branch.head ";
+
+        var branch = string.Empty;
+        var unborn = false;
+        var isDirty = false;
+
+        foreach (var line in output.Split('\n').Select(l => l.TrimEnd('\r')))
+        {
+            if (line.StartsWith(oidPrefix, StringComparison.Ordinal))
+            {
+                unborn = line[oidPrefix.Length..] == "(initial)";
+            }
+            else if (line.StartsWith(headPrefix, StringComparison.Ordinal))
+            {
+                var head = line[headPrefix.Length..];
+                branch = head == "(detached)" ? "HEAD" : head;
+            }
+            else if (line.Length > 0 && !line.StartsWith("# ", StringComparison.Ordinal))
+            {
+                isDirty = true;
+            }
+        }
+
+        return new GitStatus(unborn ? string.Empty : branch, isDirty);
     }
 
     public async Task<(bool Success, string Output)> CheckoutAsync(string folderPath, string branchName)
